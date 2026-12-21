@@ -16,6 +16,7 @@ import { CourseQueryDto } from './dto/course-query.dto';
 import { SearchService } from '../search/search.service';
 import { MetricsService } from '../metrics/metrics.service';
 import { AccessControlService } from '../access-control/access-control.service';
+import { CourseVisibility } from './course.entity';
 
 /** Event emitted when an instructor submits a course for moderation. */
 export const COURSE_SUBMITTED_FOR_REVIEW = 'course.submitted_for_review';
@@ -72,7 +73,10 @@ export class CoursesService {
     @Inject(CACHE_MANAGER) private cacheManager: Cache = {} as Cache,
     private readonly searchService: SearchService = {} as SearchService,
     private readonly metricsService: MetricsService = {} as MetricsService,
-    private readonly eventEmitter: EventEmitter2 = {} as EventEmitter2
+    private readonly eventEmitter: EventEmitter2 = {} as EventEmitter2,
+    private readonly accessControlService: AccessControlService = {
+      canAccessCourse: async () => true,
+    } as unknown as AccessControlService
   ) {}
 
   /**
@@ -506,6 +510,36 @@ export class CoursesService {
         continue;
       }
 
+      if (char === '"') {
+        inQuotes = true;
+      } else if (char === ',') {
+        row.push(field);
+        field = '';
+      } else if (char === '\n' || char === '\r') {
+        if (char === '\r' && input[i + 1] === '\n') {
+          i++;
+        }
+        row.push(field);
+        field = '';
+        if (row.some((cell) => cell.length > 0)) {
+          rows.push(row);
+        }
+        row = [];
+      } else {
+        field += char;
+      }
+    }
+
+    if (field.length > 0 || row.length > 0) {
+      row.push(field);
+      if (row.some((cell) => cell.length > 0)) {
+        rows.push(row);
+      }
+    }
+
+    return rows;
+  }
+
   /**
    * Assess a learner's current level from their completed course history.
    * The assessed level is the highest difficulty at which the learner has
@@ -564,6 +598,31 @@ export class CoursesService {
    * Index a course in the search index so it is discoverable via
    * GET /v1/search. Course documents are tagged with the 'course' entity type.
    */
+  /**
+   * Create a new course. Defaults to a draft course owned by the given
+   * instructor when one is supplied.
+   */
+  async create(
+    data: Partial<Course> & { instructorId?: string }
+  ): Promise<Course> {
+    const course = this.repo.create({
+      ...data,
+      status: data.status ?? CourseStatus.DRAFT,
+      isDeleted: false,
+    });
+    const saved = await this.repo.save(course);
+    await this.invalidateCache();
+    return saved;
+  }
+
+  /**
+   * Bulk-import courses from a CSV file. Each row is validated and created
+   * independently; failures are reported per row rather than aborting.
+   */
+  async importFromCsv(file: { buffer: Buffer }): Promise<CourseImportSummary> {
+    return this.parseCsvRows(file);
+  }
+
   async indexForSearch(course: Course): Promise<void> {
     try {
       await this.searchService.indexCourse(course);

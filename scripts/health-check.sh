@@ -12,6 +12,11 @@ RETRY_INTERVAL="${RETRY_INTERVAL:-5}"
 NODE_ENV="${NODE_ENV:-development}"
 CHECK_MIGRATIONS="${CHECK_MIGRATIONS:-auto}"
 MIGRATION_STATUS_CMD="${MIGRATION_STATUS_CMD:-npx typeorm migration:show -d dist/config/database.config.js}"
+HORIZON_URL="${HORIZON_URL:-https://horizon-testnet.stellar.org}"
+STELLAR_PUBLIC_KEY="${STELLAR_PUBLIC_KEY:-}"
+XLM_WARNING_THRESHOLD="${XLM_WARNING_THRESHOLD:-50}"
+XLM_CRITICAL_THRESHOLD="${XLM_CRITICAL_THRESHOLD:-10}"
+CHECK_STELLAR_BALANCE="${CHECK_STELLAR_BALANCE:-auto}"
 
 case "$PROBE" in
   live|liveness)
@@ -28,6 +33,9 @@ case "$PROBE" in
     ;;
   version)
     HEALTH_ENDPOINT="${API_URL}/health/version"
+    ;;
+  stellar-balance)
+    HEALTH_ENDPOINT=""
     ;;
   full|*)
     HEALTH_ENDPOINT="${API_URL}/health"
@@ -92,6 +100,90 @@ check_migrations() {
     return 0
 }
 
+# Determine whether the Stellar XLM balance check should run.
+# Skipped when STELLAR_PUBLIC_KEY is unset, unless explicitly forced on.
+should_check_stellar_balance() {
+    case "${CHECK_STELLAR_BALANCE}" in
+        true|1|yes|on)
+            return 0
+            ;;
+        false|0|no|off)
+            return 1
+            ;;
+        auto|*)
+            if [ -n "${STELLAR_PUBLIC_KEY}" ] && [ -n "${HORIZON_URL}" ]; then
+                return 0
+            fi
+            return 1
+            ;;
+    esac
+}
+
+# Check the deployment account's native XLM balance via Stellar Horizon.
+# Returns 0 when the balance is at or above the warning threshold, 1 on breach
+# or when the balance cannot be retrieved.
+check_stellar_balance() {
+    local account_url
+    local response
+    local balance
+
+    if [ -z "${STELLAR_PUBLIC_KEY}" ]; then
+        echo "Skipping Stellar XLM balance check (STELLAR_PUBLIC_KEY is not set)"
+        return 0
+    fi
+
+    account_url="${HORIZON_URL%/}/accounts/${STELLAR_PUBLIC_KEY}"
+    echo "Checking Stellar XLM balance..."
+    echo "Account: ${STELLAR_PUBLIC_KEY}"
+    echo "Horizon: ${HORIZON_URL}"
+
+    if ! response=$(curl -sf "${account_url}"); then
+        echo "STELLAR BALANCE CHECK FAILED - Unable to query Horizon at ${account_url}"
+        echo "ALERT: Stellar account balance could not be verified; investigate Horizon connectivity immediately"
+        return 1
+    fi
+
+    balance=$(echo "${response}" | jq -r '.balances[]? | select(.asset_type == "native") | .balance' 2>/dev/null | head -n 1)
+
+    if [ -z "${balance}" ] || [ "${balance}" = "null" ]; then
+        echo "STELLAR BALANCE CHECK FAILED - No native XLM balance found for account"
+        echo "ALERT: Stellar account may not be funded; top up immediately"
+        return 1
+    fi
+
+    echo "XLM balance: ${balance}"
+
+    if awk -v b="${balance}" -v t="${XLM_CRITICAL_THRESHOLD}" 'BEGIN { exit !(b < t) }'; then
+        echo "CRITICAL: Stellar XLM balance ${balance} is below critical threshold (${XLM_CRITICAL_THRESHOLD} XLM)"
+        echo "ALERT: URGENT - Top up ${STELLAR_PUBLIC_KEY} immediately or Stellar transactions will fail with INSUFFICIENT_BALANCE"
+        return 1
+    fi
+
+    if awk -v b="${balance}" -v t="${XLM_WARNING_THRESHOLD}" 'BEGIN { exit !(b < t) }'; then
+        echo "WARNING: Stellar XLM balance ${balance} is below warning threshold (${XLM_WARNING_THRESHOLD} XLM)"
+        echo "ALERT: Top up ${STELLAR_PUBLIC_KEY} soon to avoid transaction failures"
+        return 1
+    fi
+
+    echo "Stellar XLM balance check passed"
+    return 0
+}
+
+if [ "${PROBE}" = "stellar-balance" ]; then
+    if ! should_check_stellar_balance; then
+        echo "Skipping Stellar XLM balance check (STELLAR_PUBLIC_KEY/HORIZON_URL not configured)"
+        exit 0
+    fi
+    if ! check_stellar_balance; then
+        echo ""
+        echo "Stellar XLM balance check FAILED!"
+        exit 1
+    fi
+    echo ""
+    echo "Stellar XLM balance check PASSED!"
+    exit 0
+fi
+
 if should_check_migrations; then
     if ! check_migrations; then
         echo ""
@@ -103,6 +195,20 @@ if should_check_migrations; then
     echo ""
 else
     echo "Skipping migration status check (NODE_ENV=${NODE_ENV}, CHECK_MIGRATIONS=${CHECK_MIGRATIONS})"
+    echo ""
+fi
+
+if should_check_stellar_balance; then
+    if ! check_stellar_balance; then
+        echo ""
+        echo "Health check smoke test FAILED!"
+        echo "Stellar XLM balance below threshold"
+        echo "Top up ${STELLAR_PUBLIC_KEY} and re-run the health check"
+        exit 1
+    fi
+    echo ""
+else
+    echo "Skipping Stellar XLM balance check (STELLAR_PUBLIC_KEY/HORIZON_URL not configured)"
     echo ""
 fi
 

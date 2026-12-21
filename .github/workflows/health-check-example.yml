@@ -3,6 +3,14 @@
 
 name: Deploy and Health Check
 
+# Nightly Soroban testnet XLM balance check for the deployment account.
+# Fails the job when the balance drops below the warning (50 XLM) or
+# critical (10 XLM) threshold so GitHub notifications are sent.
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
 on:
   push:
     branches: [main]
@@ -93,3 +101,22 @@ jobs:
           if [ -f apps/backend/app.pid ]; then
             kill $(cat apps/backend/app.pid) || true
           fi
+
+  stellar-balance-check:
+    runs-on: ubuntu-latest
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Check deployment account XLM balance
+        run: |
+          chmod +x scripts/health-check.sh
+          ./scripts/health-check.sh
+        env:
+          PROBE: stellar-balance
+          HORIZON_URL: ${{ secrets.STELLAR_HORIZON_URL || 'https://horizon-testnet.stellar.org' }}
+          STELLAR_PUBLIC_KEY: ${{ secrets.STELLAR_PUBLIC_KEY }}
+          XLM_WARNING_THRESHOLD: '50'
+          XLM_CRITICAL_THRESHOLD: '10'

@@ -67,6 +67,83 @@ jobs:
             exit 1
           fi
 
+  api-changelog-check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate docs/api-changelog.json
+        run: |
+          node - <<'EOF'
+          const fs = require('fs');
+          const path = 'docs/api-changelog.json';
+          if (!fs.existsSync(path)) {
+            console.error('::error::docs/api-changelog.json is missing.');
+            process.exit(1);
+          }
+          let data;
+          try {
+            data = JSON.parse(fs.readFileSync(path, 'utf8'));
+          } catch (err) {
+            console.error(`::error::docs/api-changelog.json is not valid JSON: ${err.message}`);
+            process.exit(1);
+          }
+          const categories = new Set(['added', 'changed', 'deprecated', 'removed']);
+          const entries = Array.isArray(data) ? data : data.entries;
+          if (!Array.isArray(entries) || entries.length === 0) {
+            console.error('::error::docs/api-changelog.json must contain a non-empty "entries" array.');
+            process.exit(1);
+          }
+          const errors = [];
+          entries.forEach((entry, i) => {
+            const label = `entries[${i}]${entry && entry.id ? ` (${entry.id})` : ''}`;
+            if (!entry || typeof entry !== 'object') {
+              errors.push(`${label}: must be an object`);
+              return;
+            }
+            if (!entry.date || Number.isNaN(Date.parse(entry.date))) {
+              errors.push(`${label}: missing or invalid "date"`);
+            }
+            if (!categories.has(entry.category)) {
+              errors.push(`${label}: "category" must be one of ${[...categories].join(', ')}`);
+            }
+            if (!entry.title) {
+              errors.push(`${label}: missing "title"`);
+            }
+            if (entry.category === 'deprecated') {
+              if (!entry.sunsetDate || Number.isNaN(Date.parse(entry.sunsetDate))) {
+                errors.push(`${label}: deprecated entries require a valid "sunsetDate"`);
+              }
+              if (!entry.migrationGuide || !/^https?:\/\//.test(entry.migrationGuide)) {
+                errors.push(`${label}: deprecated entries require a "migrationGuide" URL`);
+              }
+            }
+          });
+          if (errors.length > 0) {
+            errors.forEach((e) => console.error(`::error::${e}`));
+            process.exit(1);
+          }
+          console.log(`docs/api-changelog.json is valid (${entries.length} entries).`);
+          EOF
+
+      - name: Require changelog entry for API-affecting changes
+        if: github.event_name == 'pull_request'
+        run: |
+          git fetch origin "${{ github.base_ref }}" --depth=1
+          if git diff --quiet "origin/${{ github.base_ref }}...HEAD" -- apps/backend/src; then
+            echo "No API source changes detected."
+            exit 0
+          fi
+          if git diff --quiet "origin/${{ github.base_ref }}...HEAD" -- docs/api-changelog.json; then
+            echo "::error::API source files changed but docs/api-changelog.json was not updated. Add an entry categorised as added, changed, deprecated, or removed (deprecated entries need sunsetDate and migrationGuide)."
+            exit 1
+          fi
+          echo "API source changes accompanied by a changelog update."
+
   release-please:
     runs-on: ubuntu-latest
     outputs:
@@ -95,7 +172,7 @@ jobs:
           gh pr merge "$PR_NUMBER" --auto --squash --repo "${{ github.repository }}"
 
   deploy:
-    needs: release-please
+    needs: [release-please, api-changelog-check]
     if: needs.release-please.outputs.release_created == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -112,7 +189,7 @@ jobs:
             -f tag="${{ needs.release-please.outputs.tag_name }}"
 
   tag-docker:
-    needs: release-please
+    needs: [release-please, api-changelog-check]
     if: needs.release-please.outputs.release_created == 'true'
     runs-on: ubuntu-latest
     permissions:

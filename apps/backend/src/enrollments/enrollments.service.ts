@@ -4,6 +4,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  UnprocessableEntityException,
 } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -146,9 +147,20 @@ export class EnrollmentsService {
     if (existing) throw new ConflictException('Already enrolled in this course');
 
     // Enforce prerequisite courses before allowing enrollment. Instructors
-    // configure prerequisites via the course prerequisites API; students must
-    // have completed every prerequisite course first.
-    await this.prereqService.enforcePrerequisites(userId, courseId, adminOverride);
+    // configure prerequisites (and an optional completion-percentage threshold)
+    // via the course prerequisites API. When the learner has not met the
+    // configured threshold, `enforcePrerequisites` throws an
+    // `UnprocessableEntityException` whose message reports the progress, e.g.
+    // "Completed 7/10 prerequisites (need 80%)". That message is propagated to
+    // the client unchanged.
+    try {
+      await this.prereqService.enforcePrerequisites(userId, courseId, adminOverride);
+    } catch (error) {
+      if (error instanceof UnprocessableEntityException) {
+        throw error;
+      }
+      throw error;
+    }
 
     // Freeze the course's current content version at enrollment time so the
     // learner stays on this version even if the instructor publishes a new one.

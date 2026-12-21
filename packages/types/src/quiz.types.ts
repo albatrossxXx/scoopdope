@@ -26,6 +26,10 @@ export interface Quiz {
   title: string;
   description: string | null;
   passingScore: number;
+  /** Maximum number of attempts allowed within the cooldown window (default: 3) */
+  maxAttempts: number;
+  /** Cooldown period in hours after the last attempt before attempts reset (default: 24) */
+  cooldownHours: number;
   isPublished: boolean;
   createdAt: string;
   updatedAt: string;
@@ -50,4 +54,19 @@ export interface QuizAttemptResult {
   score: number;
   passed: boolean;
   attemptedAt: string;
+  /** ISO timestamp when the student may retry after exhausting maxAttempts */
+  retryAfter?: string;
 }
+
+/**
+ * Error payload returned when a student exceeds the quiz max attempts.
+ */
+export interface QuizAttemptLimitError {
+  statusCode: number;
+  message: string;
+  /** ISO timestamp when the student may retry */
+  retryAfter: string;
+}
+</｜｜DSML｜｜ parameter>
+</｜｜DSML｜｜ invoke>
+</｜｜DSML｜｜ calls>

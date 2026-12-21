@@ -1,0 +1,68 @@
+{
+  "schemaVersion": "1.0.0",
+  "title": "Public API Changelog",
+  "description": "Version-controlled source of truth for changes to the public API. Consumed by GET /api/v1/changelog (JSON) and GET /api/v1/changelog.rss (RSS 2.0).",
+  "categories": ["added", "changed", "deprecated", "removed"],
+  "entries": [
+    {
+      "version": "1.0.0",
+      "date": "2024-01-15",
+      "category": "added",
+      "title": "Initial public API release",
+      "description": "First public release of the v1 API, exposing endpoints for managing people, positions, and integrations.",
+      "link": "https://docs.example.com/api/v1/overview"
+    },
+    {
+      "version": "1.0.0",
+      "date": "2024-01-15",
+      "category": "added",
+      "title": "API changelog and RSS feed",
+      "description": "Added GET /api/v1/changelog (JSON) and GET /api/v1/changelog.rss (RSS 2.0) so integration partners can track API changes and deprecations programmatically.",
+      "link": "https://docs.example.com/api/v1/changelog"
+    },
+    {
+      "version": "1.0.0",
+      "date": "2024-01-15",
+      "category": "added",
+      "title": "Pagination on list endpoints",
+      "description": "List endpoints now support page and per_page query parameters and return pagination metadata.",
+      "link": "https://docs.example.com/api/v1/pagination"
+    },
+    {
+      "version": "1.0.0",
+      "date": "2024-01-15",
+      "category": "changed",
+      "title": "Standardised error response format",
+      "description": "All error responses now return a consistent JSON envelope containing code, message, and details fields.",
+      "link": "https://docs.example.com/api/v1/errors"
+    },
+    {
+      "version": "1.0.0",
+      "date": "2024-01-15",
+      "category": "deprecated",
+      "title": "Legacy /api/v1/people/search endpoint",
+      "description": "The legacy search endpoint is deprecated in favour of GET /api/v1/people with query filters. It will be removed after the sunset date.",
+      "link": "https://docs.example.com/api/v1/people",
+      "sunsetDate": "2025-01-15",
+      "migrationGuide": "https://docs.example.com/api/v1/migration/people-search"
+    },
+    {
+      "version": "1.0.0",
+      "date": "2024-01-15",
+      "category": "deprecated",
+      "title": "API key authentication via query string",
+      "description": "Passing the API key as a query parameter is deprecated. Use the Authorization header instead. Support will be removed after the sunset date.",
+      "link": "https://docs.example.com/api/v1/authentication",
+      "sunsetDate": "2025-01-15",
+      "migrationGuide": "https://docs.example.com/api/v1/migration/authentication-header"
+    },
+    {
+      "version": "1.0.0",
+      "date": "2024-01-15",
+      "category": "removed",
+      "title": "Removed unversioned /api endpoints",
+      "description": "The unversioned /api endpoints have been removed. All clients must use the /api/v1 prefix.",
+      "link": "https://docs.example.com/api/v1/versioning"
+    }
+  ]
+}

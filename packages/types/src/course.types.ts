@@ -125,6 +125,8 @@ export interface PrerequisiteStatus {
   courseId: string;
   title: string;
   completed: boolean;
+  /** Completion threshold (0–100) that must be met for this prerequisite set */
+  requiredPct: number;
 }
 
 /**
@@ -133,4 +135,10 @@ export interface PrerequisiteStatus {
 export interface CoursePrerequisitesResponse {
   allSatisfied: boolean;
   prerequisites: PrerequisiteStatus[];
+  /** Number of prerequisites the learner has completed */
+  completedCount: number;
+  /** Total number of prerequisites for the course */
+  totalCount: number;
+  /** Completion threshold (0–100) required to enroll */
+  requiredPct: number;
 }

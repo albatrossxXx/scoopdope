@@ -284,6 +284,74 @@ Public Global Stellar Network ; September 2015
    stellar contract extend --network mainnet --id $ANALYTICS_CONTRACT_ID --durability persistent --ledgers-to-extend 500000
    ```
 
+### 5.4 XLM Balance Monitoring & Top-Up Procedure
+
+Every Stellar transaction (certificate issuance, reward minting, contract calls) consumes XLM for fees. If the distribution account (`STELLAR_SECRET_KEY` / `STELLAR_PUBLIC_KEY`) runs out of XLM, all Stellar operations fail with `INSUFFICIENT_BALANCE`, blocking certificate issuance for every student.
+
+#### Thresholds
+
+| Level | Condition | Action |
+|-------|-----------|--------|
+| **WARNING** | Balance < **50 XLM** | Top up during the next business day; alert is sent to Slack. |
+| **CRITICAL** | Balance < **10 XLM** | Top up immediately; urgent PagerDuty/Slack alert fires. |
+
+A nightly GitHub Actions workflow runs `scripts/health-check.sh`, which checks the balance and fails the job when a threshold is breached. The backend also emits the Prometheus gauge `stellar_account_xlm_balance` (in XLM) so alerting rules can fire continuously.
+
+#### Checking the Balance Manually
+
+Via Horizon:
+
+```bash
+curl -sf "$STELLAR_HORIZON_URL/accounts/$STELLAR_PUBLIC_KEY" \
+  | jq -r '.balances[] | select(.asset_type == "native") | .balance'
+```
+
+Via Stellar CLI:
+
+```bash
+stellar account info --source "$STELLAR_PUBLIC_KEY" --network mainnet
+```
+
+Via the health-check script (uses the same thresholds as the nightly job):
+
+```bash
+STELLAR_HORIZON_URL=https://horizon.stellar.org \
+STELLAR_PUBLIC_KEY=GYOUR_PUBLIC_KEY \
+  ./scripts/health-check.sh
+```
+
+#### Top-Up Procedure
+
+1. **Confirm the current balance** using one of the commands above and note the shortfall against the 50 XLM warning threshold.
+2. **Send XLM from the funding source** (cold issuer account, exchange withdrawal, or treasury wallet) to the distribution account public key (`STELLAR_PUBLIC_KEY`). A top-up to ~100 XLM gives comfortable headroom for several weeks of fees.
+   - From another Stellar account you control:
+     ```bash
+     stellar tx new payment \
+       --source "$FUNDING_SECRET_KEY" \
+       --destination "$STELLAR_PUBLIC_KEY" \
+       --asset native \
+       --amount 100 \
+       --network mainnet
+     ```
+   - From an exchange: withdraw XLM to the `STELLAR_PUBLIC_KEY` address, including the memo if the exchange requires one.
+3. **Wait for ledger confirmation** (typically 5–10 seconds) and re-check the balance with the Horizon query above. The native balance should reflect the new amount.
+4. **Verify a transaction succeeds** by issuing a test certificate or calling the balance endpoint:
+   ```bash
+   curl -f https://api.yourdomain.com/api/v1/stellar/balance/$STELLAR_PUBLIC_KEY
+   ```
+5. **Record the top-up** in the operations log (date, amount, funding source, transaction hash) for audit purposes.
+
+#### Verifying the Prometheus Gauge & Alert Rule
+
+After topping up, confirm monitoring has picked up the new balance:
+
+```bash
+# Query the gauge from Prometheus
+curl -s "http://localhost:9090/api/v1/query?query=stellar_account_xlm_balance" | jq .
+```
+
+The returned value should match the Horizon balance. The alert rule (`StellarAccountXlmBalanceLow` / `StellarAccountXlmBalanceCritical`) evaluates this gauge; once the balance is above 50 XLM the alert should resolve automatically on the next scrape/evaluation interval. If the gauge is missing, check that the backend's `/metrics` endpoint is being scraped and that `STELLAR_PUBLIC_KEY` is set in the backend environment.
+
 ---
 
 ## 6. Reverse Proxy & SSL/TLS Setup

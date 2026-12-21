@@ -29,6 +29,7 @@ import { CoursesModule } from './courses/courses.module';
 import { EnrollmentsModule } from './enrollments/enrollments.module';
 import { CertificatesModule } from './certificates/certificates.module';
 import { ApiVersionModule } from './common/versioning';
+import { ChangelogModule } from './changelog/changelog.module';
 import { PayoutsModule } from './payouts/payouts.module';
 import { InstructorApplicationsModule } from './instructor-applications/instructor-applications.module';
 import { AssignmentsModule } from './assignments/assignments.module';
@@ -177,6 +178,7 @@ export class GracefulShutdownService implements OnApplicationShutdown {
     ApiVersionModule,
     MonitoringModule,
     ApiDocsModule,
+    ChangelogModule,
   ],
   providers: [
     {

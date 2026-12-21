@@ -31,6 +31,11 @@ export class CoursePrerequisite {
   @JoinColumn({ name: 'prerequisiteId' })
   prerequisite: Course;
 
+  // Why: allows enrollment when a configurable percentage of prerequisites is met
+  // instead of requiring all of them (0–100, defaults to 100 = all required).
+  @Column({ type: 'smallint', default: 100 })
+  requiredPct: number;
+
   @CreateDateColumn()
   createdAt: Date;
 }

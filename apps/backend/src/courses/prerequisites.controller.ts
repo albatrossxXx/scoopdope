@@ -1,4 +1,15 @@
-import { Body, Controller, Delete, Get, Param, Post, Request, UseGuards } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  Patch,
+  Post,
+  Request,
+  UseGuards,
+} from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
@@ -66,8 +77,36 @@ export class PrerequisitesController {
   addPrerequisite(
     @Param('courseId') courseId: string,
     @Body('prerequisiteId') prerequisiteId: string,
+    @Body('requiredPct') requiredPct?: number,
   ) {
-    return this.prereqService.addPrerequisite(courseId, prerequisiteId);
+    const pct = requiredPct === undefined ? undefined : this.parseRequiredPct(requiredPct);
+    return this.prereqService.addPrerequisite(courseId, prerequisiteId, pct);
+  }
+
+  @Patch(':prerequisiteId')
+  @Roles('admin', 'instructor')
+  @ApiOperation({ summary: 'Update the completion threshold for a prerequisite' })
+  @ApiResponse({ status: 400, description: 'Bad request' })
+  @ApiResponse({ status: 401, description: 'Unauthorized' })
+  @ApiResponse({ status: 403, description: 'Forbidden' })
+  @ApiResponse({ status: 404, description: 'Not found' })
+  @ApiResponse({ status: 429, description: 'Too many requests' })
+  @ApiResponse({ status: 500, description: 'Internal server error' })
+  updatePrerequisite(
+    @Param('courseId') courseId: string,
+    @Param('prerequisiteId') prerequisiteId: string,
+    @Body('requiredPct') requiredPct: number,
+  ) {
+    const pct = this.parseRequiredPct(requiredPct);
+    return this.prereqService.updatePrerequisite(courseId, prerequisiteId, pct);
+  }
+
+  private parseRequiredPct(value: unknown): number {
+    const pct = typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
+    if (typeof pct !== 'number' || !Number.isInteger(pct) || pct < 0 || pct > 100) {
+      throw new BadRequestException('requiredPct must be an integer between 0 and 100');
+    }
+    return pct;
   }
 
   @Delete(':prerequisiteId')
