@@ -1,0 +1,51 @@
+{
+  "description": "Allowlist and exception registry for the Node.js dependency licence compliance check (see scripts/check-licenses.mjs).",
+  "schema": {
+    "allowedLicences": "SPDX identifiers permitted for all packages in the dependency tree. Anything not listed here (or not covered by an exception below) fails the check.",
+    "exceptions": "Per-package overrides. Each entry must include a justification. Use these only for packages whose declared licence metadata is missing, ambiguous, or dual-licensed in a way that the SPDX allowlist cannot express.",
+    "exceptionFields": {
+      "package": "npm package name (exact match).",
+      "version": "Optional semver range the exception applies to. Omit to apply to all versions.",
+      "licence": "The licence(s) that justify the exception, as SPDX expressions.",
+      "reason": "Why this package is acceptable despite not matching the global allowlist.",
+      "approvedBy": "Person or role that reviewed the exception.",
+      "reviewBy": "Date (YYYY-MM-DD) by which the exception should be re-reviewed."
+    }
+  },
+  "allowedLicences": [
+    "MIT",
+    "MIT-0",
+    "ISC",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "0BSD",
+    "CC0-1.0",
+    "Unlicense",
+    "BlueOak-1.0.0",
+    "Python-2.0"
+  ],
+  "exceptions": [
+    {
+      "package": "spdx-license-ids",
+      "licence": "CC0-1.0",
+      "reason": "Data-only package containing the SPDX licence identifier list. CC0-1.0 is a public-domain dedication and is already on the global allowlist; listed here only because the package declares its licence in a non-standard field that some tooling does not read.",
+      "approvedBy": "maintainers",
+      "reviewBy": "2026-12-31"
+    },
+    {
+      "package": "spdx-exceptions",
+      "licence": "CC0-1.0",
+      "reason": "Data-only package containing the SPDX licence exception list. Same rationale as spdx-license-ids.",
+      "approvedBy": "maintainers",
+      "reviewBy": "2026-12-31"
+    },
+    {
+      "package": "tslib",
+      "licence": "0BSD",
+      "reason": "Dual-licensed 0BSD/Apache-2.0; 0BSD is a permissive, attribution-free licence compatible with MIT. Listed explicitly so the check does not depend on which half of the dual licence the package metadata reports.",
+      "approvedBy": "maintainers",
+      "reviewBy": "2026-12-31"
+    }
+  ]
+}

@@ -40,6 +40,11 @@ export enum CourseVisibility {
 
 @Entity('courses')
 @Index('IDX_courses_search_vector', ['searchVector'], { fulltext: true })
+@Index('IDX_courses_status_language', ['status', 'language'])
+@Index('IDX_courses_status_difficulty', ['status', 'difficultyLevel'])
+@Index('IDX_courses_status_rating', ['status', 'averageRating'])
+@Index('IDX_courses_status_duration', ['status', 'durationHours'])
+@Index('IDX_courses_status_price', ['status', 'priceUsd'])
 export class Course {
   @PrimaryGeneratedColumn('uuid')
   id: string;
@@ -53,6 +58,10 @@ export class Course {
   /** @deprecated use difficultyLevel instead */
   @Column({ default: 'beginner' })
   level: string;
+
+  /** Difficulty level used for course discovery filters. */
+  @Column({ type: 'enum', enum: CourseDifficulty, default: CourseDifficulty.BEGINNER })
+  difficultyLevel: CourseDifficulty;
 
   /** ISO 639-1 language code of the course content: "en", "fr", "ar", "es" */
   @Column({ type: 'varchar', length: 2, default: 'en' })
@@ -179,7 +188,9 @@ export class Course {
   @OneToMany(() => CoursePrerequisite, (cp) => cp.prerequisiteCourse)
   prerequisiteOf: CoursePrerequisite[];
 
-  averageRating?: number | null;
+  /** Denormalised average rating (0-5) used for rating filters and sorting. */
+  @Column({ type: 'decimal', precision: 3, scale: 2, nullable: true, default: null })
+  averageRating: number | null;
 
   @CreateDateColumn()
   createdAt: Date;

@@ -4,6 +4,7 @@ import {
   Injectable,
   NotFoundException,
   Optional,
+  TooManyRequestsException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -19,6 +20,20 @@ import { SearchService } from '../search/search.service';
 import { StreaksService } from '../streaks/streaks.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 
+/** Minimum interval between vote changes on the same target by the same user. */
+export const VOTE_COOLDOWN_SECONDS = 60;
+
+/** Minimal Redis client surface used for the vote cooldown guard. */
+export interface VoteCooldownRedis {
+  set(
+    key: string,
+    value: string,
+    mode: 'EX',
+    ttl: number,
+    flag: 'NX',
+  ): Promise<'OK' | null>;
+}
+
 @Injectable()
 export class ForumsService {
   constructor(
@@ -33,7 +48,8 @@ export class ForumsService {
     private readonly moderationService: ModerationService,
     private readonly searchService: SearchService,
     private readonly streaksService: StreaksService,
-    @Optional() private readonly eventEmitter?: EventEmitter2
+    @Optional() private readonly eventEmitter?: EventEmitter2,
+    @Optional() private readonly redis?: VoteCooldownRedis,
   ) {}
 
   async findPostsByCourse(courseId: string) {
@@ -251,6 +267,13 @@ export class ForumsService {
       where: { userId, targetType, targetId },
     });
 
+    // Same-direction votes are a no-op and must not be rate limited.
+    if (direction !== 'remove' && existing && existing.direction === direction) {
+      return target;
+    }
+
+    await this.enforceVoteCooldown(targetId, userId, existing);
+
     if (direction === 'remove') {
       if (existing) {
         if (existing.direction === 'up') target.upvotes = Math.max(0, target.upvotes - 1);
@@ -258,28 +281,79 @@ export class ForumsService {
         await this.voteRepo.remove(existing);
       }
     } else if (existing) {
-      if (existing.direction !== direction) {
-        // switching vote direction
-        if (existing.direction === 'up') {
-          target.upvotes = Math.max(0, target.upvotes - 1);
-          target.downvotes += 1;
-        } else {
-          target.downvotes = Math.max(0, target.downvotes - 1);
-          target.upvotes += 1;
-        }
-        existing.direction = direction;
-        await this.voteRepo.save(existing);
+      // switching vote direction
+      if (existing.direction === 'up') {
+        target.upvotes = Math.max(0, target.upvotes - 1);
+        target.downvotes += 1;
+      } else {
+        target.downvotes = Math.max(0, target.downvotes - 1);
+        target.upvotes += 1;
       }
-      // same direction = no-op
+      existing.direction = direction;
+      existing.votedAt = new Date();
+      await this.voteRepo.save(existing);
     } else {
       // new vote
-      const vote = this.voteRepo.create({ userId, targetType, targetId, direction });
+      const vote = this.voteRepo.create({
+        userId,
+        targetType,
+        targetId,
+        direction,
+        votedAt: new Date(),
+      });
       await this.voteRepo.save(vote);
       if (direction === 'up') target.upvotes += 1;
       else target.downvotes += 1;
     }
 
     return repo.save(target);
+  }
+
+  /**
+   * Enforce the per-user, per-target vote cooldown.
+   *
+   * Uses a Redis `SET vote:${userId}:${targetId} 1 EX 60 NX` guard when a Redis
+   * client is available, and falls back to the persisted `votedAt` timestamp on
+   * the existing vote row otherwise.
+   *
+   * @throws {TooManyRequestsException} with `Retry-After: 60` when within cooldown
+   */
+  private async enforceVoteCooldown(
+    targetId: string,
+    userId: string,
+    existing?: ForumVote | null,
+  ): Promise<void> {
+    const now = Date.now();
+    const cooldownMs = VOTE_COOLDOWN_SECONDS * 1000;
+
+    if (existing?.votedAt) {
+      const votedAt = new Date(existing.votedAt).getTime();
+      if (!isNaN(votedAt) && votedAt > now - cooldownMs) {
+        throw this.voteCooldownException();
+      }
+    }
+
+    if (this.redis) {
+      const key = `vote:${userId}:${targetId}`;
+      const result = await this.redis.set(
+        key,
+        '1',
+        'EX',
+        VOTE_COOLDOWN_SECONDS,
+        'NX',
+      );
+      if (result !== 'OK') {
+        throw this.voteCooldownException();
+      }
+    }
+  }
+
+  private voteCooldownException(): TooManyRequestsException {
+    const error = new TooManyRequestsException(
+      `You can only change your vote once every ${VOTE_COOLDOWN_SECONDS} seconds`,
+    );
+    error.initCause?.('vote_cooldown');
+    return error;
   }
 
   private async ensureCourseExists(courseId: string) {

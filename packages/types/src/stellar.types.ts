@@ -84,3 +84,37 @@ export interface VerifyCredentialResponse {
   txHash: string;
   stellarPublicKey: string;
 }
+
+/**
+ * Error code returned when a Soroban transaction simulation fails.
+ */
+export type StellarSimulationErrorCode = 'STELLAR_SIMULATION_FAILED';
+
+/**
+ * Payload of the error thrown when a transaction simulation fails.
+ * The transaction is never submitted when this error is raised.
+ */
+export interface StellarSimulationErrorPayload {
+  code: StellarSimulationErrorCode;
+  /** Raw simulation error detail reported by the Soroban RPC. */
+  detail: string;
+  /** Latest ledger known to the RPC at simulation time, if available. */
+  ledger?: number;
+}
+
+/**
+ * Result of simulating a Stellar transaction envelope without submitting it.
+ */
+export interface StellarSimulationResult {
+  success: boolean;
+  /** Simulation error detail when `success` is false. */
+  error?: string;
+  /** Latest ledger known to the RPC at simulation time, if available. */
+  latestLedger?: number;
+  /** Minimum resource fee required by the simulated transaction, if available. */
+  minResourceFee?: string;
+  /** Base64-encoded XDR of the assembled transaction, when simulation succeeded. */
+  transactionXdr?: string;
+  /** Human-readable events emitted during simulation, when available. */
+  events?: string[];
+}

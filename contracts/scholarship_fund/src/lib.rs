@@ -3,6 +3,7 @@ use soroban_sdk::{
     contract, contractimpl, contracttype, symbol_short, token, Address, Env, Symbol, Vec,
 };
 
+/// Storage keys used by the scholarship fund contract.
 #[contracttype]
 pub enum DataKey {
     Admin,
@@ -13,9 +14,35 @@ pub enum DataKey {
     DonorTotal(Address),
 }
 
+/// A scholarship application submitted by a student.
 #[contracttype]
 #[derive(Clone)]
 pub struct ScholarshipApplication {
+>>>>>>> SEARCH
+
+<<<<<<< SEARCH
+#[contract]
+pub struct ScholarshipFundContract;
+
+#[contractimpl]
+impl ScholarshipFundContract {
+    pub fn initialize(env: Env, admin: Address) {
+=======
+/// Contract managing donations and scholarship disbursements.
+#[contract]
+pub struct ScholarshipFundContract;
+
+#[contractimpl]
+impl ScholarshipFundContract {
+    /// Initializes the contract with the given admin.
+    ///
+    /// # Parameters
+    /// - `env`: The Soroban environment.
+    /// - `admin`: The address that will be authorized to administer the fund.
+    ///
+    /// # Panics
+    /// Panics if the contract has already been initialized.
+    pub fn initialize(env: Env, admin: Address) {
     pub id: u64,
     pub student: Address,
     pub amount_requested: i128,
@@ -45,6 +72,15 @@ impl ScholarshipFundContract {
         env.storage().instance().set(&DataKey::ApplicationCount, &0_u64);
     }
 
+    /// Configures the token used for scholarship disbursements.
+    ///
+    /// # Parameters
+    /// - `env`: The Soroban environment.
+    /// - `admin`: The stored admin address; must authorize the call.
+    /// - `token`: The address of the token contract used for payouts.
+    ///
+    /// # Panics
+    /// Panics if `admin` is not the stored admin.
     pub fn set_token(env: Env, admin: Address, token: Address) {
         admin.require_auth();
         let stored_admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
@@ -52,6 +88,15 @@ impl ScholarshipFundContract {
         env.storage().instance().set(&DataKey::Token, &token);
     }
 
+    /// Records a donation from `donor` and increases the fund balance.
+    ///
+    /// # Parameters
+    /// - `env`: The Soroban environment.
+    /// - `donor`: The address making the donation; must authorize the call.
+    /// - `amount`: The donation amount; must be positive.
+    ///
+    /// # Panics
+    /// Panics if `amount` is not positive.
     pub fn donate(env: Env, donor: Address, amount: i128) {
         donor.require_auth();
         assert!(amount > 0, "Donation must be positive");
@@ -80,6 +125,18 @@ impl ScholarshipFundContract {
             .publish((DONATE, symbol_short!("fund")), (donor, amount));
     }
 
+    /// Submits a new scholarship application for a student.
+    ///
+    /// # Parameters
+    /// - `env`: The Soroban environment.
+    /// - `student`: The applying student; must authorize the call.
+    /// - `amount_requested`: The requested scholarship amount; must be positive.
+    ///
+    /// # Returns
+    /// The newly assigned application id.
+    ///
+    /// # Panics
+    /// Panics if `amount_requested` is not positive.
     pub fn apply_for_scholarship(
         env: Env,
         student: Address,
@@ -116,6 +173,16 @@ impl ScholarshipFundContract {
         app_id
     }
 
+    /// Approves a pending scholarship application.
+    ///
+    /// # Parameters
+    /// - `env`: The Soroban environment.
+    /// - `admin`: The stored admin address; must authorize the call.
+    /// - `app_id`: The id of the application to approve.
+    ///
+    /// # Panics
+    /// Panics if `admin` is not the stored admin, the application does not
+    /// exist, or it has already been processed.
     pub fn approve_application(env: Env, admin: Address, app_id: u64) {
         admin.require_auth();
         let stored_admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
@@ -138,6 +205,16 @@ impl ScholarshipFundContract {
             .publish((APPROVE, symbol_short!("app")), app_id);
     }
 
+    /// Rejects a pending scholarship application.
+    ///
+    /// # Parameters
+    /// - `env`: The Soroban environment.
+    /// - `admin`: The stored admin address; must authorize the call.
+    /// - `app_id`: The id of the application to reject.
+    ///
+    /// # Panics
+    /// Panics if `admin` is not the stored admin, the application does not
+    /// exist, or it has already been processed.
     pub fn reject_application(env: Env, admin: Address, app_id: u64) {
         admin.require_auth();
         let stored_admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
@@ -157,6 +234,17 @@ impl ScholarshipFundContract {
             .set(&DataKey::Application(app_id), &app);
     }
 
+    /// Marks an approved scholarship as distributed and deducts its amount
+    /// from the recorded fund balance.
+    ///
+    /// # Parameters
+    /// - `env`: The Soroban environment.
+    /// - `admin`: The stored admin address; must authorize the call.
+    /// - `app_id`: The id of the approved application to distribute.
+    ///
+    /// # Panics
+    /// Panics if `admin` is not the stored admin, the application does not
+    /// exist or is not approved, or the fund balance is insufficient.
     pub fn distribute_scholarship(env: Env, admin: Address, app_id: u64) {
         admin.require_auth();
         let stored_admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
@@ -191,6 +279,18 @@ impl ScholarshipFundContract {
     /// receives the corresponding amount from the fund's token balance. The
     /// total must not exceed the recorded fund balance, otherwise the call
     /// fails with an over-disbursement error.
+    ///
+    /// # Parameters
+    /// - `env`: The Soroban environment.
+    /// - `admin`: The stored admin address; must authorize the call.
+    /// - `recipients`: The recipient addresses, in payout order.
+    /// - `amounts`: The amount to pay each recipient; must match `recipients`
+    ///   in length and contain only positive values.
+    ///
+    /// # Panics
+    /// Panics if `admin` is not the stored admin, the lists differ in length
+    /// or are empty, any amount is not positive, the total exceeds the fund
+    /// balance, or the token has not been configured.
     pub fn disburse(env: Env, admin: Address, recipients: Vec<Address>, amounts: Vec<i128>) {
         admin.require_auth();
         let stored_admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
@@ -237,6 +337,13 @@ impl ScholarshipFundContract {
             .set(&DataKey::FundBalance, &balance);
     }
 
+    /// Returns the current fund balance.
+    ///
+    /// # Parameters
+    /// - `env`: The Soroban environment.
+    ///
+    /// # Returns
+    /// The recorded fund balance, or `0` if none has been recorded.
     pub fn get_fund_balance(env: Env) -> i128 {
         env.storage()
             .instance()
@@ -244,17 +351,56 @@ impl ScholarshipFundContract {
             .unwrap_or(0)
     }
 
+    /// Fetches a scholarship application by id.
+    ///
+    /// # Parameters
+    /// - `env`: The Soroban environment.
+    /// - `app_id`: The id of the application to look up.
+    ///
+    /// # Returns
+    /// `Some(ScholarshipApplication)` if the application exists, otherwise `None`.
     pub fn get_application(env: Env, app_id: u64) -> Option<ScholarshipApplication> {
         env.storage()
             .persistent()
             .get(&DataKey::Application(app_id))
     }
 
+    /// Returns the total amount donated by a given donor.
+    ///
+    /// # Parameters
+    /// - `env`: The Soroban environment.
+    /// - `donor`: The donor address to query.
+    ///
+    /// # Returns
+    /// The donor's cumulative donation total, or `0` if they have not donated.
     pub fn get_donor_total(env: Env, donor: Address) -> i128 {
         env.storage()
             .persistent()
             .get(&DataKey::DonorTotal(donor))
             .unwrap_or(0)
+    }
+
+    /// Extends the TTL of the contract's instance storage and all persistent
+    /// application records so critical state is not lost to expiry. Only the
+    /// admin may call this; the backend invokes it on a scheduled basis.
+    pub fn extend_ttl(env: Env, admin: Address, threshold: u32, extend_to: u32) {
+        admin.require_auth();
+        let stored_admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
+        assert!(admin == stored_admin, "Only admin can extend TTL");
+
+        env.storage().instance().extend_ttl(threshold, extend_to);
+
+        let count: u64 = env
+            .storage()
+            .instance()
+            .get(&DataKey::ApplicationCount)
+            .unwrap_or(0);
+        for app_id in 0..count {
+            let key = DataKey::Application(app_id);
+            if env.storage().persistent().has(&key) {
+                env.storage().persistent().extend_ttl(&key, threshold, extend_to);
+            }
+        }
     }
 }
 

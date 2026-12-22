@@ -36,6 +36,22 @@ function parseTaxRegionRates(raw?: string): Record<string, number> {
   return rates;
 }
 
+/**
+ * Parse a comma-separated list of email addresses from an environment variable.
+ *
+ * Returns an empty array when the input is missing or contains no valid entries.
+ */
+function parseEmailList(raw?: string): string[] {
+  if (!raw) {
+    return [];
+  }
+
+  return raw
+    .split(',')
+    .map((email) => email.trim())
+    .filter((email) => email.length > 0);
+}
+
 function buildRedisUrl(): string {
   if (process.env.REDIS_URL) {
     return process.env.REDIS_URL;
@@ -225,6 +241,13 @@ export default () => {
 
   survey: {
     pseudonymizationSecret: optionalEnv('SURVEY_PSEUDONYMIZATION_SECRET'),
+  },
+
+  instructorApplications: {
+    slaReminderDays: parseInt(process.env.INSTRUCTOR_APPLICATION_SLA_REMINDER_DAYS || '7', 10),
+    slaEscalationDays: parseInt(process.env.INSTRUCTOR_APPLICATION_SLA_ESCALATION_DAYS || '14', 10),
+    reviewerAdminEmails: parseEmailList(process.env.INSTRUCTOR_APPLICATION_REVIEWER_EMAILS),
+    seniorAdminEmails: parseEmailList(process.env.INSTRUCTOR_APPLICATION_SENIOR_ADMIN_EMAILS),
   },
   };
 };

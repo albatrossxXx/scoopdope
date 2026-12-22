@@ -177,6 +177,14 @@ async function bootstrap() {
   // #1026: Handle SIGTERM/SIGINT for graceful shutdown.
   registerGracefulShutdown(app, logger);
 
+  // #1585: Stripe webhook signature verification requires the exact raw request
+  // body. Mount raw body parsing for the webhook route BEFORE the JSON parser
+  // so req.rawBody is populated with the unmodified payload.
+  app.use(
+    '/api/v1/payments/webhook',
+    express.raw({ type: 'application/json', limit: BODY_SIZE_LIMIT }),
+  );
+
   // #1008: Reject request bodies larger than the global limit with 413.
   app.use(express.json({ limit: BODY_SIZE_LIMIT }));
   app.use(express.urlencoded({ extended: true, limit: BODY_SIZE_LIMIT }));

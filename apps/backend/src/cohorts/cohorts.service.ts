@@ -1,15 +1,26 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { DataSource, Repository } from 'typeorm';
 import { Cohort } from './cohort.entity';
 import { CohortMember } from './cohort-member.entity';
 import { CreateCohortDto } from './dto/create-cohort.dto';
+
+export const COHORT_MEMBER_REMOVED_EVENT = 'cohort.member_removed';
+
+export interface CohortMemberRemovedEvent {
+  cohortId: string;
+  userId: string;
+  removedSessionIds: string[];
+}
 
 @Injectable()
 export class CohortsService {
   constructor(
     @InjectRepository(Cohort) private cohortRepo: Repository<Cohort>,
     @InjectRepository(CohortMember) private memberRepo: Repository<CohortMember>,
+    private readonly dataSource: DataSource,
+    private readonly eventEmitter: EventEmitter2,
   ) {}
 
   async createCohort(instructorId: string, data: CreateCohortDto) {
@@ -75,9 +86,45 @@ export class CohortsService {
   }
 
   async removeMember(cohortId: string, userId: string) {
-    const member = await this.memberRepo.findOne({ where: { cohortId, userId } });
-    if (!member) throw new NotFoundException('Member not found in cohort');
-    return this.memberRepo.remove(member);
+    const { removedMember, removedSessionIds } = await this.dataSource.transaction(
+      async (manager) => {
+        const memberRepo = manager.getRepository(CohortMember);
+        const member = await memberRepo.findOne({ where: { cohortId, userId } });
+        if (!member) throw new NotFoundException('Member not found in cohort');
+
+        // Only upcoming (not yet started) live sessions are cleaned up; past
+        // session participant records are preserved for audit purposes.
+        const upcomingSessions: Array<{ id: string }> = await manager.query(
+          `SELECT id FROM live_sessions
+           WHERE cohort_id = $1 AND scheduled_at > NOW()`,
+          [cohortId],
+        );
+
+        const sessionIds = upcomingSessions.map((s) => s.id);
+        if (sessionIds.length > 0) {
+          await manager
+            .createQueryBuilder()
+            .delete()
+            .from('live_session_participants')
+            .where('user_id = :userId', { userId })
+            .andWhere('session_id IN (:...sessionIds)', { sessionIds })
+            .execute();
+        }
+
+        const removed = await memberRepo.remove(member);
+        return { removedMember: removed, removedSessionIds: sessionIds };
+      },
+    );
+
+    // Emit only after the transaction has committed so listeners observe
+    // consistent state and can perform any additional cleanup.
+    this.eventEmitter.emit(COHORT_MEMBER_REMOVED_EVENT, {
+      cohortId,
+      userId,
+      removedSessionIds,
+    } satisfies CohortMemberRemovedEvent);
+
+    return removedMember;
   }
 
   async updateMemberProgress(cohortId: string, userId: string, progressPercentage: number) {

@@ -63,6 +63,12 @@ export class BatchJob {
   @Column({ nullable: true, type: 'timestamp' })
   startedAt!: Date | null;
 
+  @Column({ nullable: true, type: 'timestamp' })
+  completedAt!: Date | null;
+
+  @Column({ nullable: true, type: 'text' })
+  error!: string | null;
+
   @CreateDateColumn()
   createdAt!: Date;
 

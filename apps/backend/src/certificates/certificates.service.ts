@@ -19,6 +19,8 @@ import { CourseModule } from '../courses/course-module.entity';
 import { Lesson } from '../courses/lesson.entity';
 import { LearningPath } from '../learning-paths/learning-path.entity';
 import { StellarService } from '../stellar/stellar.service';
+import { JobsService } from '../jobs/jobs.service';
+import { JobType } from '../jobs/job.entity';
 import { redactErrorMessage, redactStackTrace } from '../common/utils/log-redactor';
 import * as crypto from 'crypto';
 
@@ -62,6 +64,7 @@ export class CertificatesService {
     private learningPathsRepository: Repository<LearningPath>,
     private stellarService: StellarService,
     private readonly configService: ConfigService = new ConfigService(),
+    private readonly jobsService: JobsService = new JobsService(),
   ) {}
 
   // ── Event-driven trigger ──────────────────────────────────────────────────
@@ -203,15 +206,17 @@ export class CertificatesService {
   // ── Core issuance ─────────────────────────────────────────────────────────
 
   /**
-   * Issues an on-chain certificate for a completed course.
+   * Validates that a certificate may be issued for the given user/course and
+   * returns the enrollment plus the deterministic certificate hash.
    *
    * Guards:
-   *  1. Enrollment must exist AND completedAt must be set (course finished)
+   *  1. Enrollment must exist AND the course must be fully completed
    *  2. No duplicate — throws ConflictException if one already exists
-   *  3. Row is saved as 'pending' first; on-chain failure removes it so the
-   *     database is never left in an inconsistent state
    */
-  async issueCertificate(userId: string, courseId: string): Promise<Certificate> {
+  private async validateCertificateIssuance(
+    userId: string,
+    courseId: string,
+  ): Promise<{ enrollment: Enrollment; certificateHash: string }> {
     // 1. Verify the enrollment exists and the course has been completed
     const enrollment = await this.enrollmentsRepository.findOne({
       where: { userId, courseId },
@@ -250,6 +255,78 @@ export class CertificatesService {
     //    which means concurrent duplicate requests hash to the same value
     //    and the DB unique constraint on (userId, courseId) blocks the second.
     const certificateHash = this.generateCertificateHash(userId, courseId);
+
+    return { enrollment, certificateHash };
+  }
+
+  /**
+   * Enqueues an asynchronous certificate issuance job and returns its job ID.
+   * Validation and idempotency checks run synchronously before enqueueing so
+   * callers get immediate feedback on invalid or duplicate requests.
+   */
+  async enqueueCertificateIssuance(
+    userId: string,
+    courseId: string,
+  ): Promise<{ jobId: string }> {
+    await this.validateCertificateIssuance(userId, courseId);
+
+    const job = await this.jobsService.createJob(JobType.CERTIFICATE_ISSUE, {
+      userId,
+      courseId,
+    });
+
+    await this.jobsService.enqueue(job.id, JobType.CERTIFICATE_ISSUE, {
+      userId,
+      courseId,
+    });
+
+    this.logger.log(
+      `Certificate issuance enqueued — job=${job.id} user=${userId} course=${courseId}`,
+    );
+
+    return { jobId: job.id };
+  }
+
+  /**
+   * BullMQ processor entry point for `certificate_issue` jobs.
+   * Transitions the job pending → running → completed (with the certificate in
+   * `result`) or failed (with error detail on Stellar failure).
+   */
+  async processCertificateIssuanceJob(
+    jobId: string,
+    payload: { userId: string; courseId: string },
+  ): Promise<Certificate> {
+    const { userId, courseId } = payload;
+
+    await this.jobsService.updateStatus(jobId, 'running');
+
+    try {
+      const certificate = await this.issueCertificate(userId, courseId);
+      await this.jobsService.updateStatus(jobId, 'completed', {
+        result: this.toCertificateResponse(certificate),
+      });
+      return certificate;
+    } catch (error: unknown) {
+      const errorMessage = redactErrorMessage(error);
+      await this.jobsService.updateStatus(jobId, 'failed', {
+        error: errorMessage,
+      });
+      throw error;
+    }
+  }
+
+  /**
+   * Issues an on-chain certificate for a completed course.
+   *
+   * Guards:
+   *  1. Enrollment must exist AND completedAt must be set (course finished)
+   *  2. No duplicate — throws ConflictException if one already exists
+   *  3. Row is saved as 'pending' first; on-chain failure removes it so the
+   *     database is never left in an inconsistent state
+   */
+  async issueCertificate(userId: string, courseId: string): Promise<Certificate> {
+    const { enrollment, certificateHash } =
+      await this.validateCertificateIssuance(userId, courseId);
 
     // 4. Persist as 'pending' so we have a record even if the RPC call hangs
     const certificate = await this.certificatesRepository.save(

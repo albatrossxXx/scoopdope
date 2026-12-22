@@ -15,6 +15,7 @@ import {
   HEALTH_CACHE_TTL_MS,
   MEMORY_HEAP_THRESHOLD_BYTES,
   MEMORY_RSS_THRESHOLD_BYTES,
+  MIN_CONTRACT_TTL_LEDGERS,
 } from './health.constants';
 import { HealthSystemInfo, HealthEnvironmentInfo, ProbeResult, ProbeCheckResult } from './health.types';
 import { MigrationRunnerService } from '../database/migrations/migration-runner.service';
@@ -27,13 +28,22 @@ export interface DependencyCheckResult {
   message?: string;
 }
 
+export interface ContractTtlStatus {
+  contractId: string;
+  remainingLedgers: number | null;
+  belowThreshold: boolean;
+  message?: string;
+}
+
 export interface DependencyHealthResult {
   status: DependencyStatus;
   checks: {
     db: DependencyCheckResult;
     redis: DependencyCheckResult;
     stellar: DependencyCheckResult;
+    contractTtl?: DependencyCheckResult;
   };
+  contractTtl?: ContractTtlStatus[];
   timestamp: string;
 }
 
@@ -47,6 +57,7 @@ export class HealthService implements OnModuleInit {
   private isShuttingDown = false;
 
   private readonly healthGauge: Gauge<string>;
+  private readonly contractTtlGauge: Gauge<string>;
 
   constructor(
     private readonly health: HealthCheckService,
@@ -69,12 +80,20 @@ export class HealthService implements OnModuleInit {
       labelNames: ['probe'],
       registers: [],
     });
+
+    this.contractTtlGauge = new Gauge({
+      name: 'contract_storage_ttl_remaining_ledgers',
+      help: 'Remaining TTL (in ledgers) for each configured contract instance storage',
+      labelNames: ['contract'],
+      registers: [],
+    });
   }
 
   onModuleInit() {
     try {
       const { register } = require('prom-client');
       register.registerMetric(this.healthGauge);
+      register.registerMetric(this.contractTtlGauge);
     } catch {
     }
   }
@@ -175,16 +194,17 @@ export class HealthService implements OnModuleInit {
    * - Database or Stellar down => down
    */
   async checkDependencies(): Promise<DependencyHealthResult> {
-    const [db, redis, stellar] = await Promise.all([
+    const [db, redis, stellar, contractTtl] = await Promise.all([
       this.checkDatabase(),
       this.checkRedisDependency(),
       this.checkStellar(),
+      this.checkContractTtl(),
     ]);
 
     let status: DependencyStatus = 'ok';
     if (db.status === 'down' || stellar.status === 'down') {
       status = 'down';
-    } else if (redis.status === 'down') {
+    } else if (redis.status === 'down' || contractTtl.check.status === 'down') {
       status = 'degraded';
     }
 
@@ -192,9 +212,168 @@ export class HealthService implements OnModuleInit {
 
     return {
       status,
-      checks: { db, redis, stellar },
+      checks: { db, redis, stellar, contractTtl: contractTtl.check },
+      contractTtl: contractTtl.statuses,
       timestamp: new Date().toISOString(),
     };
+  }
+
+  /**
+   * Queries remaining TTL (in ledgers) for each configured contract's instance
+   * storage and alerts when any contract is below MIN_CONTRACT_TTL_LEDGERS.
+   */
+  async checkContractTtl(): Promise<{
+    check: DependencyCheckResult;
+    statuses: ContractTtlStatus[];
+  }> {
+    const contractIds = this.getConfiguredContractIds();
+    if (contractIds.length === 0) {
+      return { check: { status: 'up' }, statuses: [] };
+    }
+
+    const start = Date.now();
+    const statuses: ContractTtlStatus[] = [];
+    let anyBelowThreshold = false;
+    let anyError = false;
+
+    for (const contractId of contractIds) {
+      try {
+        const remainingLedgers = await this.fetchContractTtl(contractId);
+        const belowThreshold =
+          remainingLedgers !== null && remainingLedgers < MIN_CONTRACT_TTL_LEDGERS;
+
+        if (remainingLedgers !== null) {
+          this.contractTtlGauge.set({ contract: contractId }, remainingLedgers);
+        }
+
+        if (belowThreshold) {
+          anyBelowThreshold = true;
+          this.logger.warn('Contract storage TTL below minimum threshold', {
+            contractId,
+            remainingLedgers,
+            thresholdLedgers: MIN_CONTRACT_TTL_LEDGERS,
+            environment: this.environmentName,
+          });
+        }
+
+        statuses.push({
+          contractId,
+          remainingLedgers,
+          belowThreshold,
+          message: belowThreshold
+            ? `TTL ${remainingLedgers} ledgers below minimum ${MIN_CONTRACT_TTL_LEDGERS}`
+            : undefined,
+        });
+      } catch (error: any) {
+        anyError = true;
+        this.logger.error('Failed to query contract storage TTL', {
+          contractId,
+          error: error?.message,
+        });
+        statuses.push({
+          contractId,
+          remainingLedgers: null,
+          belowThreshold: false,
+          message: `TTL query failed: ${error?.message ?? 'unknown error'}`,
+        });
+      }
+    }
+
+    if (anyBelowThreshold) {
+      this.logger.warn('One or more contracts require TTL extension', {
+        thresholdLedgers: MIN_CONTRACT_TTL_LEDGERS,
+        affectedContracts: statuses.filter((s) => s.belowThreshold).map((s) => s.contractId),
+      });
+    }
+
+    const check: DependencyCheckResult = {
+      status: anyBelowThreshold || anyError ? 'down' : 'up',
+      latencyMs: Date.now() - start,
+      message: anyBelowThreshold
+        ? `Contract TTL below ${MIN_CONTRACT_TTL_LEDGERS} ledgers`
+        : anyError
+          ? 'Contract TTL query failed for one or more contracts'
+          : undefined,
+    };
+
+    return { check, statuses };
+  }
+
+  private getConfiguredContractIds(): string[] {
+    const raw = this.configService.get<string | string[]>('contracts.ids');
+    if (Array.isArray(raw)) {
+      return raw.filter((id) => typeof id === 'string' && id.length > 0);
+    }
+    if (typeof raw === 'string' && raw.length > 0) {
+      return raw
+        .split(',')
+        .map((id) => id.trim())
+        .filter((id) => id.length > 0);
+    }
+    const envRaw = process.env.CONTRACT_IDS;
+    if (envRaw) {
+      return envRaw
+        .split(',')
+        .map((id) => id.trim())
+        .filter((id) => id.length > 0);
+    }
+    return [];
+  }
+
+  private async fetchContractTtl(contractId: string): Promise<number | null> {
+    const rpcUrl = this.configService.get<string>('stellar.rpcUrl') || process.env.STELLAR_RPC_URL;
+    if (!rpcUrl) {
+      return null;
+    }
+
+    const response = await fetch(rpcUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'getLedgerEntries',
+        params: [
+          {
+            keys: [
+              {
+                contractData: {
+                  contract: contractId,
+                  key: 'instance',
+                  durability: 'persistent',
+                },
+              },
+            ],
+          },
+        ],
+      }),
+    });
+
+    if (!response.ok) {
+      throw new Error(`Stellar RPC responded with status ${response.status}`);
+    }
+
+    const payload: any = await response.json();
+    if (payload?.error) {
+      throw new Error(payload.error.message || 'Stellar RPC error');
+    }
+
+    const entries: any[] = payload?.result?.entries ?? [];
+    if (entries.length === 0) {
+      return null;
+    }
+
+    const liveUntilLedgerSeq = entries[0]?.liveUntilLedgerSeq;
+    if (typeof liveUntilLedgerSeq !== 'number') {
+      return null;
+    }
+
+    const latestLedger = payload?.result?.latestLedger;
+    if (typeof latestLedger === 'number') {
+      return liveUntilLedgerSeq - latestLedger;
+    }
+
+    return liveUntilLedgerSeq;
   }
 
   private async checkDatabase(): Promise<DependencyCheckResult> {
@@ -321,6 +500,15 @@ export class HealthService implements OnModuleInit {
       if (migrationResult.status !== 'up') {
         result.status = 'error';
       }
+    });
+
+    await this.withCache('full-contract-ttl', async () => {
+      const ttlResult = await this.checkContractTtl();
+      result.checks['contract_ttl'] = {
+        status: ttlResult.check.status === 'up' ? 'up' : 'degraded',
+        latencyMs: ttlResult.check.latencyMs,
+        message: ttlResult.check.message,
+      };
     });
 
     this.healthGauge.set({ probe: 'full' }, result.status === 'ok' ? 1 : 0);

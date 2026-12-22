@@ -9,6 +9,8 @@ import {
   StreamableFile,
   Request,
   ForbiddenException,
+  HttpCode,
+  HttpStatus,
 } from '@nestjs/common';
 import { AuthGuard } from '@nestjs/passport';
 import {
@@ -40,10 +42,16 @@ export class CertificatesController {
   // ── Manual issuance (admin / instructor trigger) ──────────────────────────
 
   @Post('issue')
+  @HttpCode(HttpStatus.ACCEPTED)
   @UseGuards(AuthGuard(['jwt', 'api-key']), RolesGuard)
   @Roles('admin')
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Admin: issue a certificate for a fully completed course' })
+  @ApiOperation({
+    summary: 'Admin: enqueue issuance of a certificate for a fully completed course',
+    description:
+      'Returns 202 Accepted immediately with a job_id. Poll GET /api/v1/jobs/:id ' +
+      'or subscribe to GET /api/v1/jobs/:id/stream for the issuance result.',
+  })
   @ApiBody({
     schema: {
       example: {
@@ -52,38 +60,58 @@ export class CertificatesController {
       },
     },
   })
-  @ApiResponse({ status: 201, description: 'Certificate issued successfully' })
+  @ApiResponse({
+    status: 202,
+    description: 'Certificate issuance accepted and queued',
+    schema: {
+      example: { job_id: '3fa85f64-5717-4562-b3fc-2c963f66afa6' },
+    },
+  })
   @ApiResponse({ status: 400, description: 'Enrollment not found or course not fully completed' })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
   @ApiResponse({ status: 403, description: 'Forbidden - admin role required' })
   @ApiResponse({ status: 404, description: 'Not found' })
   @ApiResponse({ status: 409, description: 'Certificate already issued' })
   @ApiResponse({ status: 429, description: 'Too many requests' })
-  @ApiResponse({ status: 500, description: 'On-chain minting failed' })
-  async issueCertificate(@Body() body: { userId: string; courseId: string }) {
-    return this.certificatesService.issueCertificate(body.userId, body.courseId);
+  @ApiResponse({ status: 500, description: 'Failed to enqueue issuance job' })
+  async issueCertificate(
+    @Body() body: { userId: string; courseId: string },
+  ): Promise<{ job_id: string }> {
+    return this.certificatesService.enqueueCertificateIssuance(body.userId, body.courseId);
   }
 
   @Post(':userId/:courseId')
+  @HttpCode(HttpStatus.ACCEPTED)
   @UseGuards(AuthGuard(['jwt', 'api-key']), RolesGuard)
   @Roles('admin')
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Legacy admin-only certificate issuance trigger' })
+  @ApiOperation({
+    summary: 'Legacy admin-only certificate issuance trigger',
+    description:
+      'Returns 202 Accepted immediately with a job_id. Poll GET /api/v1/jobs/:id ' +
+      'or subscribe to GET /api/v1/jobs/:id/stream for the issuance result.',
+  })
   @ApiParam({ name: 'userId', description: 'UUID of the student' })
   @ApiParam({ name: 'courseId', description: 'UUID of the completed course' })
-  @ApiResponse({ status: 201, description: 'Certificate issued successfully' })
+  @ApiResponse({
+    status: 202,
+    description: 'Certificate issuance accepted and queued',
+    schema: {
+      example: { job_id: '3fa85f64-5717-4562-b3fc-2c963f66afa6' },
+    },
+  })
   @ApiResponse({ status: 400, description: 'Enrollment not found or course not completed' })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
   @ApiResponse({ status: 403, description: 'Forbidden - admin role required' })
   @ApiResponse({ status: 404, description: 'Not found' })
   @ApiResponse({ status: 409, description: 'Certificate already issued' })
   @ApiResponse({ status: 429, description: 'Too many requests' })
-  @ApiResponse({ status: 500, description: 'On-chain minting failed' })
+  @ApiResponse({ status: 500, description: 'Failed to enqueue issuance job' })
   async issueCertificateByRoute(
     @Param('userId') userId: string,
     @Param('courseId') courseId: string,
-  ) {
-    return this.certificatesService.issueCertificate(userId, courseId);
+  ): Promise<{ job_id: string }> {
+    return this.certificatesService.enqueueCertificateIssuance(userId, courseId);
   }
 
   // ── Public verification ───────────────────────────────────────────────────

@@ -197,3 +197,120 @@ fn test_invariant_helper_panics_on_supply_divergence() {
 
     assert_supply_matches_balances(&env, &client);
 }
+
+#[cfg(test)]
+mod airdrop_tests {
+    use super::*;
+    use soroban_sdk::{Bytes, BytesN, Vec};
+
+    /// Hash a leaf as `Hash(recipient_address || amount)`.
+    fn leaf_hash(env: &Env, recipient: &Address, amount: i128) -> BytesN<32> {
+        let mut data = Bytes::new(env);
+        data.append(&recipient.to_xdr(env));
+        data.append(&Bytes::from_slice(env, &amount.to_be_bytes()));
+        env.crypto().sha256(&data).into()
+    }
+
+    /// Hash two child nodes together, sorting so the tree is order-independent.
+    fn node_hash(env: &Env, a: &BytesN<32>, b: &BytesN<32>) -> BytesN<32> {
+        let mut data = Bytes::new(env);
+        if a.to_array() <= b.to_array() {
+            data.append(&Bytes::from_slice(env, &a.to_array()));
+            data.append(&Bytes::from_slice(env, &b.to_array()));
+        } else {
+            data.append(&Bytes::from_slice(env, &b.to_array()));
+            data.append(&Bytes::from_slice(env, &a.to_array()));
+        }
+        env.crypto().sha256(&data).into()
+    }
+
+    /// Build a small Merkle tree from `(recipient, amount)` leaves.
+    /// Returns the root and one proof per leaf (in the same order).
+    fn build_merkle_tree(
+        env: &Env,
+        leaves: &[(Address, i128)],
+    ) -> (BytesN<32>, std::vec::Vec<Vec<BytesN<32>>>) {
+        assert!(!leaves.is_empty(), "tree needs at least one leaf");
+
+        let mut level: std::vec::Vec<BytesN<32>> = leaves
+            .iter()
+            .map(|(addr, amount)| leaf_hash(env, addr, amount))
+            .collect();
+        let mut proofs: std::vec::Vec<Vec<BytesN<32>>> =
+            (0..leaves.len()).map(|_| Vec::new(env)).collect();
+
+        while level.len() > 1 {
+            let mut next: std::vec::Vec<BytesN<32>> = std::vec::Vec::new();
+            let mut i = 0;
+            while i < level.len() {
+                if i + 1 < level.len() {
+                    let parent = node_hash(env, &level[i], &level[i + 1]);
+                    for proof in proofs.iter_mut().skip(i).take(2) {
+                        proof.push_back(level[if i % 2 == 0 { i + 1 } else { i - 1 }].clone());
+                    }
+                    next.push(parent);
+                    i += 2;
+                } else {
+                    // Odd node is promoted unchanged; no sibling to record.
+                    next.push(level[i].clone());
+                    i += 1;
+                }
+            }
+            level = next;
+        }
+
+        (level[0].clone(), proofs)
+    }
+
+    #[test]
+    fn test_airdrop_valid_proof_claims_successfully() {
+        let (env, admin, client) = setup();
+        let alice = Address::generate(&env);
+        let bob = Address::generate(&env);
+        let carol = Address::generate(&env);
+
+        let leaves = [
+            (alice.clone(), 1_000i128),
+            (bob.clone(), 2_500i128),
+            (carol.clone(), 750i128),
+        ];
+        let (root, proofs) = build_merkle_tree(&env, &leaves);
+
+        client.set_airdrop_root(&admin, &root);
+        client.claim_airdrop(&alice, &1_000, &proofs[0]);
+
+        assert_eq!(client.balance(&alice), 1_000);
+        assert_eq!(client.total_supply(), 1_000);
+        assert_supply_matches_balances(&env, &client);
+    }
+
+    #[test]
+    #[should_panic(expected = "Invalid Merkle proof")]
+    fn test_airdrop_invalid_proof_panics() {
+        let (env, admin, client) = setup();
+        let alice = Address::generate(&env);
+        let bob = Address::generate(&env);
+
+        let leaves = [(alice.clone(), 1_000i128), (bob.clone(), 2_500i128)];
+        let (root, proofs) = build_merkle_tree(&env, &leaves);
+
+        client.set_airdrop_root(&admin, &root);
+        // Bob's proof does not match Alice's leaf.
+        client.claim_airdrop(&alice, &1_000, &proofs[1]);
+    }
+
+    #[test]
+    #[should_panic(expected = "Airdrop already claimed")]
+    fn test_airdrop_double_claim_panics() {
+        let (env, admin, client) = setup();
+        let alice = Address::generate(&env);
+        let bob = Address::generate(&env);
+
+        let leaves = [(alice.clone(), 1_000i128), (bob.clone(), 2_500i128)];
+        let (root, proofs) = build_merkle_tree(&env, &leaves);
+
+        client.set_airdrop_root(&admin, &root);
+        client.claim_airdrop(&alice, &1_000, &proofs[0]);
+        client.claim_airdrop(&alice, &1_000, &proofs[0]);
+    }
+}

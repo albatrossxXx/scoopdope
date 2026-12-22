@@ -12,6 +12,8 @@ import { Course } from './course.entity';
 @Injectable()
 export class DripSchedulerService {
   private readonly logger = new Logger(DripSchedulerService.name);
+  /** Tracks modules whose release notification has already been emitted. */
+  private readonly notifiedModuleIds = new Set<string>();
 
   constructor(
     private modulesService: ModulesService,
@@ -30,10 +32,16 @@ export class DripSchedulerService {
       if (!justUnlocked.length) return;
 
       for (const mod of justUnlocked) {
+        // Guard against duplicate notifications: a module release is announced exactly once.
+        if (this.notifiedModuleIds.has(mod.id)) continue;
+
         const enrollments = await this.enrollmentRepo.find({
           where: { courseId: mod.courseId },
         });
-        if (!enrollments.length) continue;
+        if (!enrollments.length) {
+          this.notifiedModuleIds.add(mod.id);
+          continue;
+        }
 
         const [course, users] = await Promise.all([
           this.courseRepo.findOne({ where: { id: mod.courseId } }),
@@ -47,10 +55,13 @@ export class DripSchedulerService {
             userName: user.username ?? user.email,
             courseId: mod.courseId,
             courseTitle: course?.title ?? mod.courseId,
+            moduleId: mod.id,
             moduleTitle: mod.title,
+            releaseDate: mod.releaseDate,
           });
         }
 
+        this.notifiedModuleIds.add(mod.id);
         this.logger.log(`Emitted module.unlocked for module "${mod.title}" to ${users.length} learner(s)`);
       }
     }, 60);

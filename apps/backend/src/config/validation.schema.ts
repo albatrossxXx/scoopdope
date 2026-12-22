@@ -59,6 +59,19 @@ export const validationSchema = Joi.object({
   BATCH_ALERT_SLACK_WEBHOOK_URL: Joi.string().uri().allow('').default(''),
   BATCH_ALERT_PAGERDUTY_ROUTING_KEY: Joi.string().allow('').default(''),
 
+  // Async jobs queue (BullMQ)
+  JOBS_QUEUE_NAME: Joi.string().default('jobs'),
+  JOBS_QUEUE_CONCURRENCY: Joi.number().integer().min(1).default(5),
+  JOBS_QUEUE_MAX_ATTEMPTS: Joi.number().integer().min(1).default(3),
+  JOBS_QUEUE_BACKOFF_MS: Joi.number().integer().min(0).default(5000),
+  JOBS_QUEUE_REMOVE_ON_COMPLETE: Joi.number().integer().min(0).default(1000),
+  JOBS_QUEUE_REMOVE_ON_FAIL: Joi.number().integer().min(0).default(5000),
+
+  // CDN
+  CDN_PROVIDER: Joi.string().valid('cloudfront', 'cloudflare').optional(),
+  CDN_ZONE_ID: Joi.string().allow('').optional(),
+  CDN_DISTRIBUTION_ID: Joi.string().allow('').optional(),
+
   // Frontend
   FRONTEND_URL: Joi.string().uri().default('http://localhost:3001'),
 

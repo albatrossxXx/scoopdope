@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, BadRequestException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
   Horizon,
@@ -9,12 +9,23 @@ import {
   Operation,
   Memo,
   BASE_FEE,
+  SorobanRpc,
+  Transaction,
 } from '@stellar/stellar-sdk';
+
+export interface SimulationResult {
+  success: boolean;
+  error?: string;
+  latestLedger?: number;
+  minResourceFee?: string;
+  events?: unknown[];
+}
 
 @Injectable()
 export class StellarService {
   private readonly logger = new Logger(StellarService.name);
   private readonly server: Horizon.Server;
+  private readonly sorobanServer: SorobanRpc.Server;
   private readonly networkPassphrase: string;
 
   constructor(private readonly configService: ConfigService) {
@@ -32,7 +43,12 @@ export class StellarService {
       ? 'https://horizon.stellar.org'
       : 'https://horizon-testnet.stellar.org';
 
+    const sorobanUrl = isMainnet
+      ? 'https://mainnet.sorobanrpc.com'
+      : 'https://soroban-testnet.stellar.org';
+
     this.server = new Horizon.Server(horizonUrl);
+    this.sorobanServer = new SorobanRpc.Server(sorobanUrl);
 
     this.logger.log(
       `Stellar service initialized on ${isMainnet ? 'mainnet' : 'testnet'} (${horizonUrl})`,
@@ -49,6 +65,40 @@ export class StellarService {
 
   async getAccount(publicKey: string): Promise<Horizon.AccountResponse> {
     return this.server.loadAccount(publicKey);
+  }
+
+  /**
+   * Simulate a transaction envelope (base64 XDR) without submitting it.
+   * Returns a normalized result describing success or the simulation error.
+   */
+  async simulateTransaction(envelopeXdr: string): Promise<SimulationResult> {
+    let transaction: Transaction;
+    try {
+      transaction = new Transaction(envelopeXdr, this.networkPassphrase);
+    } catch (error) {
+      throw new BadRequestException({
+        code: 'STELLAR_INVALID_ENVELOPE',
+        detail:
+          error instanceof Error ? error.message : 'Invalid transaction envelope',
+      });
+    }
+
+    const simulation = await this.sorobanServer.simulateTransaction(transaction);
+
+    if (SorobanRpc.Api.isSimulationError(simulation)) {
+      return {
+        success: false,
+        error: simulation.error,
+        latestLedger: simulation.latestLedger,
+      };
+    }
+
+    return {
+      success: true,
+      latestLedger: simulation.latestLedger,
+      minResourceFee: simulation.minResourceFee,
+      events: simulation.events,
+    };
   }
 
   async getBalance(publicKey: string): Promise<string> {
@@ -87,8 +137,26 @@ export class StellarService {
     }
 
     const transaction = transactionBuilder.setTimeout(30).build();
-    transaction.sign(sourceKeypair);
 
-    return this.server.submitTransaction(transaction);
+    // Validate the transaction via simulation before signing and submitting.
+    const simulation = await this.sorobanServer.simulateTransaction(transaction);
+    if (SorobanRpc.Api.isSimulationError(simulation)) {
+      this.logger.warn(
+        `Transaction simulation failed: ${simulation.error} (ledger ${simulation.latestLedger})`,
+      );
+      throw new BadRequestException({
+        code: 'STELLAR_SIMULATION_FAILED',
+        detail: simulation.error,
+        ledger: simulation.latestLedger,
+      });
+    }
+
+    const assembled = SorobanRpc.assembleTransaction(
+      transaction,
+      simulation,
+    ).build();
+    assembled.sign(sourceKeypair);
+
+    return this.server.submitTransaction(assembled);
   }
 }

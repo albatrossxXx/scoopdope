@@ -185,3 +185,20 @@ export class AddModerationAppeals1792627200000 implements MigrationInterface {
     // PostgreSQL does not support removing enum values from notifications_type_enum.
   }
 }
+
+export class AddUserPreferredLocale1792627300000 implements MigrationInterface {
+  name = 'AddUserPreferredLocale1792627300000';
+
+  async up(queryRunner: QueryRunner): Promise<void> {
+    await queryRunner.query(`
+      ALTER TABLE "users"
+      ADD COLUMN IF NOT EXISTS "preferred_locale" character varying(10) NULL DEFAULT 'en'
+    `);
+  }
+
+  async down(queryRunner: QueryRunner): Promise<void> {
+    await queryRunner.query(`
+      ALTER TABLE "users" DROP COLUMN IF EXISTS "preferred_locale"
+    `);
+  }
+}

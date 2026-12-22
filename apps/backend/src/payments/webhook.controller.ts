@@ -7,29 +7,36 @@ import {
   Post,
   RawBodyRequest,
   Req,
-  UnauthorizedException,
 } from '@nestjs/common';
-import { createHmac, timingSafeEqual } from 'crypto';
+import { ConfigService } from '@nestjs/config';
 import { Request } from 'express';
+import Stripe from 'stripe';
+import { WebhookService } from './webhook.service';
 
 @Controller('api/v1/payments')
 export class WebhookController {
   private readonly logger = new Logger(WebhookController.name);
 
+  constructor(
+    private readonly stripe: Stripe,
+    private readonly configService: ConfigService,
+    private readonly webhookService: WebhookService,
+  ) {}
+
   @Post('webhook')
   @HttpCode(200)
   async handleWebhook(
     @Req() req: RawBodyRequest<Request>,
-    @Headers('x-webhook-signature') signature: string | undefined,
+    @Headers('stripe-signature') signature: string | undefined,
   ): Promise<{ received: boolean }> {
-    const secret = process.env.PAYMENT_WEBHOOK_SECRET;
-    if (!secret) {
-      this.logger.error('PAYMENT_WEBHOOK_SECRET is not configured');
-      throw new UnauthorizedException('Webhook signature verification is not configured');
+    const webhookSecret = this.configService.get<string>('stripe.webhookSecret');
+    if (!webhookSecret) {
+      this.logger.error('STRIPE_WEBHOOK_SECRET is not configured');
+      throw new BadRequestException('Webhook signature verification is not configured');
     }
 
     if (!signature) {
-      throw new UnauthorizedException('Missing webhook signature');
+      throw new BadRequestException('Missing Stripe-Signature header');
     }
 
     const rawBody = req.rawBody;
@@ -37,23 +44,18 @@ export class WebhookController {
       throw new BadRequestException('Missing raw request body');
     }
 
-    const expected = createHmac('sha256', secret).update(rawBody).digest('hex');
-    if (!this.safeCompare(expected, signature)) {
-      throw new UnauthorizedException('Invalid webhook signature');
+    let event: Stripe.Event;
+    try {
+      event = this.stripe.webhooks.constructEvent(rawBody, signature, webhookSecret);
+    } catch (err) {
+      this.logger.warn(`Stripe webhook signature verification failed: ${(err as Error).message}`);
+      throw new BadRequestException('Invalid Stripe webhook signature');
     }
 
-    const payload = JSON.parse(rawBody.toString('utf8'));
-    this.logger.log(`Received verified payment webhook event: ${payload?.type ?? 'unknown'}`);
+    this.logger.log(`Received verified Stripe webhook event: ${event.type}`);
+
+    await this.webhookService.process(event);
 
     return { received: true };
-  }
-
-  private safeCompare(expected: string, provided: string): boolean {
-    const expectedBuf = Buffer.from(expected, 'utf8');
-    const providedBuf = Buffer.from(provided, 'utf8');
-    if (expectedBuf.length !== providedBuf.length) {
-      return false;
-    }
-    return timingSafeEqual(expectedBuf, providedBuf);
   }
 }

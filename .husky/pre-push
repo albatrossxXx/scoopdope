@@ -1,0 +1,36 @@
+#!/usr/bin/env sh
+set -e
+
+# Pre-push hook: run contract snapshot tests for contracts with modified files.
+# Blocks the push if any contract test (including snapshot tests) fails.
+
+# Determine the base ref to diff against. Prefer the upstream tracking branch,
+# falling back to HEAD when no upstream is configured.
+if git rev-parse --abbrev-ref --symbolic-full-name @{upstream} >/dev/null 2>&1; then
+  CHANGED_FILES=$(git diff --name-only HEAD @{upstream} 2>/dev/null || true)
+else
+  CHANGED_FILES=$(git diff --name-only HEAD 2>/dev/null || true)
+fi
+
+# Extract unique contract directory names from changed files under contracts/.
+CHANGED_CONTRACTS=$(printf '%s\n' "$CHANGED_FILES" \
+  | grep '^contracts/' \
+  | sed 's|contracts/||;s|/.*||' \
+  | sort -u || true)
+
+if [ -z "$CHANGED_CONTRACTS" ]; then
+  echo "No contract files changed; skipping contract tests."
+  exit 0
+fi
+
+for contract in $CHANGED_CONTRACTS; do
+  if [ -d "contracts/$contract" ]; then
+    echo "Running tests for $contract..."
+    if ! cargo test -p "$contract"; then
+      echo "Contract tests failed for $contract. Push blocked."
+      exit 1
+    fi
+  fi
+done
+
+exit 0

@@ -2,9 +2,14 @@
 
 import DOMPurify from 'dompurify';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useBeforeUnload } from '@/hooks/useBeforeUnload';
 import api from '@/lib/api';
 import { toast } from '@/lib/toast';
 import { BookOpen, Download, Plus, Search, Trash2, X } from 'lucide-react';
+
+const AUTO_SAVE_DELAY_MS = 3000;
+
+type SaveStatus = 'idle' | 'saving' | 'saved' | 'failed';
 
 interface Note {
   id: string;
@@ -31,9 +36,15 @@ export function NotesPanel({ lessonId, lessonTitle, currentTime, onSeek }: Notes
   const [draft, setDraft] = useState('');
   const [search, setSearch] = useState('');
   const [saving, setSaving] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle');
   const [editId, setEditId] = useState<string | null>(null);
   const [editContent, setEditContent] = useState('');
   const searchTimeout = useRef<ReturnType<typeof setTimeout>>();
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout>>();
+  const pendingDraftRef = useRef<string | null>(null);
+  const currentTimeRef = useRef(currentTime);
+  currentTimeRef.current = currentTime;
+=======
 
   const load = useCallback(async (q?: string) => {
     try {
@@ -53,22 +64,59 @@ export function NotesPanel({ lessonId, lessonTitle, currentTime, onSeek }: Notes
     return () => clearTimeout(searchTimeout.current);
   }, [search, load]);
 
-  const handleAdd = async () => {
-    if (!draft.trim()) return;
+  const saveNote = useCallback(async (value: string) => {
+    const content = value.trim();
+    if (!content) return;
     setSaving(true);
+    setSaveStatus('saving');
     try {
       const { data } = await api.post(`/v1/lessons/${lessonId}/notes`, {
-        content: draft.trim(),
-        timestamp: Math.floor(currentTime),
+        content,
+        timestamp: Math.floor(currentTimeRef.current),
       });
       setNotes((n) => [...n, data].sort((a, b) => a.timestamp - b.timestamp));
-      setDraft('');
+      pendingDraftRef.current = null;
+      setDraft((current) => (current === value ? '' : current));
+      setSaveStatus('saved');
     } catch {
+      setSaveStatus('failed');
       toast.error('Failed to save note');
     } finally {
       setSaving(false);
     }
+  }, [lessonId]);
+
+  const handleAdd = async () => {
+    clearTimeout(saveTimerRef.current);
+    if (!draft.trim()) return;
+    await saveNote(draft);
   };
+
+  const handleDraftChange = (value: string) => {
+    setDraft(value);
+    pendingDraftRef.current = value.trim() ? value : null;
+    clearTimeout(saveTimerRef.current);
+    if (!value.trim()) {
+      setSaveStatus('idle');
+      return;
+    }
+    saveTimerRef.current = setTimeout(() => {
+      pendingDraftRef.current = null;
+      void saveNote(value);
+    }, AUTO_SAVE_DELAY_MS);
+  };
+
+  // Flush any pending auto-save when the user navigates away
+  useBeforeUnload(() => {
+    clearTimeout(saveTimerRef.current);
+    const pending = pendingDraftRef.current;
+    if (pending && pending.trim()) {
+      pendingDraftRef.current = null;
+      void saveNote(pending);
+    }
+  });
+
+  useEffect(() => () => clearTimeout(saveTimerRef.current), []);
 
   const handleDelete = async (id: string) => {
     try {
@@ -215,20 +263,37 @@ export function NotesPanel({ lessonId, lessonTitle, currentTime, onSeek }: Notes
         </div>
         <textarea
           value={draft}
-          onChange={(e) => setDraft(e.target.value)}
+          onChange={(e) => handleDraftChange(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) handleAdd(); }}
           placeholder="Type a note… (⌘↵ to save)"
           rows={3}
           className="w-full text-xs rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 p-2 focus:outline-none focus:ring-1 focus:ring-blue-500 resize-none"
         />
-        <button
-          onClick={handleAdd}
-          disabled={saving || !draft.trim()}
-          className="w-full flex items-center justify-center gap-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-medium py-1.5 transition-colors"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          {saving ? 'Saving…' : 'Add Note'}
-        </button>
+        <div className="flex items-center justify-between gap-2">
+          <span
+            role="status"
+            aria-live="polite"
+            className={`text-xs ${
+              saveStatus === 'failed'
+                ? 'text-red-500'
+                : saveStatus === 'saved'
+                  ? 'text-green-600 dark:text-green-400'
+                  : 'text-gray-400 dark:text-gray-500'
+            }`}
+          >
+            {saveStatus === 'saving' && 'Saving…'}
+            {saveStatus === 'saved' && 'Saved'}
+            {saveStatus === 'failed' && 'Failed'}
+          </span>
+          <button
+            onClick={handleAdd}
+            disabled={saving || !draft.trim()}
+            className="flex items-center justify-center gap-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-medium px-3 py-1.5 transition-colors"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            {saving ? 'Saving…' : 'Save'}
+          </button>
+        </div>
       </div>
     </div>
   );

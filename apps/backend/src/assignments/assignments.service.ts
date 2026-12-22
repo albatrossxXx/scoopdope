@@ -1,12 +1,17 @@
 import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, In, Not } from 'typeorm';
+import { S3Client, GetObjectCommand } from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { Assignment, RubricCriterion } from './assignment.entity';
 import { AssignmentSubmission } from './submission.entity';
 import { PeerReview, RubricScore } from './peer-review.entity';
 
 @Injectable()
 export class AssignmentsService {
+  private readonly s3Client: S3Client;
+  private readonly submissionsBucket: string;
+
   constructor(
     @InjectRepository(Assignment)
     private assignmentRepo: Repository<Assignment>,
@@ -14,7 +19,11 @@ export class AssignmentsService {
     private submissionRepo: Repository<AssignmentSubmission>,
     @InjectRepository(PeerReview)
     private peerReviewRepo: Repository<PeerReview>,
-  ) {}
+  ) {
+    this.s3Client = new S3Client({ region: process.env.AWS_REGION });
+    this.submissionsBucket =
+      process.env.ASSIGNMENT_SUBMISSIONS_BUCKET || 'assignment-submissions-private';
+  }
 
   async getAssignmentsByCourse(courseId: string) {
     return this.assignmentRepo.find({
@@ -43,7 +52,11 @@ export class AssignmentsService {
     return assignment;
   }
 
-  async submitAssignment(userId: string, assignmentId: string, fileUrl: string) {
+  /**
+   * Stores a submission referencing a private S3 object key (not a public URL).
+   * The key is resolved to a short-lived pre-signed attachment URL on download.
+   */
+  async submitAssignment(userId: string, assignmentId: string, fileKey: string) {
     const assignment = await this.getAssignment(assignmentId);
     if (new Date() > assignment.dueDate) {
       throw new BadRequestException('Assignment due date has passed');
@@ -54,17 +67,40 @@ export class AssignmentsService {
     });
 
     if (submission) {
-      submission.fileUrl = fileUrl;
+      submission.fileUrl = fileKey;
       submission.submittedAt = new Date();
     } else {
       submission = this.submissionRepo.create({
         userId,
         assignmentId,
-        fileUrl,
+        fileUrl: fileKey,
       });
     }
 
     return this.submissionRepo.save(submission);
+  }
+
+  /**
+   * Generates a short-lived pre-signed GET URL for a submission stored in the
+   * private bucket. The response is always forced to download via
+   * Content-Disposition: attachment so browsers never render/execute the file.
+   */
+  async getSubmissionDownloadUrl(submissionId: string, expiresInSeconds = 300) {
+    const submission = await this.getSubmission(submissionId);
+    const key = submission.fileUrl;
+    if (!key) {
+      throw new NotFoundException('Submission has no file');
+    }
+
+    const filename = key.split('/').pop() || 'submission';
+    const command = new GetObjectCommand({
+      Bucket: this.submissionsBucket,
+      Key: key,
+      ResponseContentDisposition: `attachment; filename="${filename.replace(/"/g, '')}"`,
+      ResponseContentType: 'application/octet-stream',
+    });
+
+    return getSignedUrl(this.s3Client, command, { expiresIn: expiresInSeconds });
   }
 
   async getSubmission(id: string) {
@@ -74,6 +110,16 @@ export class AssignmentsService {
     });
     if (!submission) throw new NotFoundException('Submission not found');
     return submission;
+  }
+
+  /**
+   * Returns the submission with its fileUrl replaced by a pre-signed
+   * attachment download URL. Never exposes the raw private object key.
+   */
+  async getSubmissionForDownload(id: string) {
+    const submission = await this.getSubmission(id);
+    const downloadUrl = await this.getSubmissionDownloadUrl(id);
+    return { ...submission, fileUrl: downloadUrl };
   }
 
   async getSubmissionByUser(userId: string, assignmentId: string) {

@@ -28,6 +28,18 @@ function applyThemeClass(theme: Theme, resolvedTheme: 'light' | 'dark') {
   html.classList.add(resolvedTheme);
 }
 
+/**
+ * Reads the class that the inline pre-paint script in app/layout.tsx already
+ * applied to <html>. Returns null when no class is present (e.g. SSR).
+ */
+function getAppliedThemeClass(): 'light' | 'dark' | null {
+  if (typeof document === 'undefined') return null;
+  const html = document.documentElement;
+  if (html.classList.contains('dark')) return 'dark';
+  if (html.classList.contains('light')) return 'light';
+  return null;
+}
+
 export const useThemeStore = create<ThemeState>()(
   persist(
     (set, get) => ({
@@ -56,12 +68,17 @@ export const useThemeStore = create<ThemeState>()(
       },
     }),
     {
-      name: 'scoopdope-theme',
+      // Must match the key read by the inline pre-paint script in app/layout.tsx.
+      name: 'theme',
       partialize: (s) => ({ theme: s.theme }),
       onRehydrateStorage: () => (state) => {
-        if (state) {
-          const resolved = resolveTheme(state.theme);
-          state.resolvedTheme = resolved;
+        if (!state) return;
+        // The inline script has already applied the correct class before first
+        // paint, so sync to it rather than re-applying (which could flash).
+        const applied = getAppliedThemeClass();
+        const resolved = applied ?? resolveTheme(state.theme);
+        state.resolvedTheme = resolved;
+        if (!applied) {
           applyThemeClass(state.theme, resolved);
         }
       },

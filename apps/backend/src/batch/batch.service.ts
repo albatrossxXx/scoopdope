@@ -6,6 +6,9 @@ import { UsersService } from '../users/users.service';
 import { CoursesService } from '../courses/courses.service';
 import { EnrollmentsService } from '../enrollments/enrollments.service';
 import { EmailService } from '../email/email.service';
+import { JobsService } from '../jobs/jobs.service';
+import { JobQueueService } from '../jobs/job-queue.service';
+import { JobStatus, JobType } from '../jobs/job.entity';
 
 export interface BatchPayloadItem {
   action: string;
@@ -32,6 +35,8 @@ export class BatchService implements OnModuleInit {
     private coursesService: CoursesService,
     private enrollmentsService: EnrollmentsService,
     private emailService: EmailService,
+    private jobsService: JobsService,
+    private jobQueueService: JobQueueService,
   ) {}
 
   onModuleInit() {
@@ -82,8 +87,59 @@ export class BatchService implements OnModuleInit {
         createdById,
       }),
     );
-    setImmediate(() => this.processEnrollmentBatch(job.id));
+
+    const asyncJob = await this.jobsService.createJob({
+      type: JobType.BATCH_ENROLLMENT,
+      payload: { batchJobId: job.id, createdById },
+    });
+
+    await this.jobQueueService.enqueue(JobType.BATCH_ENROLLMENT, asyncJob.id, {
+      batchJobId: job.id,
+    });
+
     return job;
+  }
+
+  /**
+   * Entry point invoked by the BullMQ worker for `batch_enrollment` jobs.
+   * Transitions the async Job record pending -> running -> completed/failed.
+   */
+  async runEnrollmentBatchJob(asyncJobId: string, batchJobId: string): Promise<void> {
+    await this.jobsService.updateStatus(asyncJobId, JobStatus.RUNNING);
+
+    try {
+      await this.processEnrollmentBatch(batchJobId);
+      const batchJob = await this.jobRepo.findOne({ where: { id: batchJobId } });
+      if (!batchJob) {
+        throw new Error(`Batch job ${batchJobId} not found`);
+      }
+
+      if (batchJob.status === 'failed') {
+        await this.jobsService.updateStatus(asyncJobId, JobStatus.FAILED, {
+          error: 'All batch enrollment items failed',
+          errors: batchJob.errors,
+        });
+        return;
+      }
+
+      await this.jobsService.updateStatus(asyncJobId, JobStatus.COMPLETED, {
+        batchJobId,
+        processedItems: batchJob.processedItems,
+        failedItems: batchJob.failedItems,
+        results: batchJob.results,
+        errors: batchJob.errors,
+      });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.error(
+        `Batch enrollment job ${batchJobId} failed: ${message}`,
+        err instanceof Error ? err.stack : undefined,
+      );
+      await this.jobsService.updateStatus(asyncJobId, JobStatus.FAILED, {
+        error: message,
+      });
+      throw err;
+    }
   }
 
   async getJobStatus(jobId: string): Promise<BatchJob> {

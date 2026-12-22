@@ -43,6 +43,22 @@ jobs:
       - name: Build all contracts
         run: ./scripts/build.sh
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Node dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Validate contract ABIs against WASM exports
+        run: |
+          if [ "${{ github.event.inputs.contracts }}" = "all" ]; then
+            node scripts/validate-abis.js
+          else
+            node scripts/validate-abis.js --contracts "${{ github.event.inputs.contracts }}"
+          fi
+
       - name: Generate build matrix
         id: matrix
         run: |

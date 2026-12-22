@@ -66,4 +66,12 @@ export class Enrollment {
    */
   @Column({ nullable: true, type: 'varchar', length: 32 })
   referralCode: string | null;
+
+  /**
+   * Pre-computed course progress percentage (0-100).
+   * Updated whenever a lesson is marked complete or incomplete so that
+   * GET /progress can read it directly without counting lessons.
+   */
+  @Column({ type: 'smallint', default: 0 })
+  progressPct: number;
 }

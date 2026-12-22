@@ -11,6 +11,11 @@ import { User } from '../users/user.entity';
 
 export type ApplicationStatus = 'pending' | 'approved' | 'rejected';
 
+export type SlaStatus = 'on_track' | 'at_risk' | 'breached';
+
+export const SLA_REMINDER_DAYS = 7;
+export const SLA_ESCALATION_DAYS = 14;
+
 @Entity('instructor_applications')
 export class InstructorApplication {
   @PrimaryGeneratedColumn('uuid')
@@ -65,9 +70,40 @@ export class InstructorApplication {
   @Column({ nullable: true, type: 'timestamp' })
   reviewedAt: Date | null;
 
+  /** When the application was submitted for review (used for SLA tracking) */
+  @Column({ type: 'timestamp', default: () => 'CURRENT_TIMESTAMP' })
+  submittedAt: Date;
+
+  /** Deadline by which the application should be reviewed (submittedAt + 7 days) */
+  @Column({ nullable: true, type: 'timestamp' })
+  slaBreachAt: Date | null;
+
   @CreateDateColumn()
   createdAt: Date;
 
   @UpdateDateColumn()
   updatedAt: Date;
+
+  /** Whole days elapsed since the application was submitted */
+  get ageDays(): number {
+    const submitted = this.submittedAt ?? this.createdAt;
+    if (!submitted) {
+      return 0;
+    }
+    const submittedMs = new Date(submitted).getTime();
+    const diffMs = Date.now() - submittedMs;
+    return Math.max(0, Math.floor(diffMs / (24 * 60 * 60 * 1000)));
+  }
+
+  /** SLA status derived from the application age */
+  get slaStatus(): SlaStatus {
+    const age = this.ageDays;
+    if (age >= 14) {
+      return 'breached';
+    }
+    if (age >= 7) {
+      return 'at_risk';
+    }
+    return 'on_track';
+  }
 }

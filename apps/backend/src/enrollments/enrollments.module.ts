@@ -13,6 +13,7 @@ import { MetricsModule } from '../metrics/metrics.module';
 import { StellarModule } from '../stellar/stellar.module';
 import { ProcessedWebhookEvent } from './processed-webhook-event.entity';
 import { ProcessedWebhookEventsService } from './processed-webhook-events.service';
+import { WaitlistEntry } from './waitlist-entry.entity';
 
 @Module({
   imports: [
@@ -21,6 +22,7 @@ import { ProcessedWebhookEventsService } from './processed-webhook-events.servic
       CourseVersion,
       Course,
       ProcessedWebhookEvent,
+      WaitlistEntry,
     ]),
     CacheModule.register({ ttl: 60_000 }),
     ScheduleModule.forRoot(),

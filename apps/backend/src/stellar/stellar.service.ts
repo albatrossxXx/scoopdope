@@ -16,11 +16,13 @@ import {
   Keypair,
   Networks,
   TransactionBuilder,
+  Transaction,
   BASE_FEE,
   Operation,
   SorobanRpc,
   nativeToScVal,
   Address,
+  xdr,
 } from '@stellar/stellar-sdk';
 import { redactErrorMessage } from '../common/utils/log-redactor';
 import { MetricsService } from '../metrics/metrics.service';
@@ -442,6 +444,102 @@ export class StellarService implements OnApplicationShutdown {
     );
   }
 
+  /**
+   * Extends the TTL of a contract's instance storage entry (#1630).
+   *
+   * Invokes the contract's `extend_ttl(threshold, extend_to)` maintenance
+   * function. Used by the monthly TTL cron job and the TTL monitoring check.
+   */
+  async invokeExtendTtl(contractId: string, threshold: number, extendTo: number): Promise<string> {
+    this.ensureSecretKeyConfigured();
+    if (!contractId) {
+      throw new Error('Contract ID is required to extend TTL');
+    }
+    return this.trackTransaction(() =>
+      pRetry(
+        () =>
+          this.invokeContract(contractId, 'extend_ttl', [
+            nativeToScVal(threshold, { type: 'u32' }),
+            nativeToScVal(extendTo, { type: 'u32' }),
+          ]),
+        RETRY_OPTIONS
+      )
+    );
+  }
+
+  /**
+   * Reads the current instance TTL (remaining ledgers) for a contract (#1630).
+   *
+   * Uses `getLedgerEntries` on the Soroban RPC server to fetch the contract's
+   * instance storage entry and returns its `liveUntilLedgerSeq` minus the
+   * latest ledger sequence. Returns `null` if the entry cannot be found.
+   */
+  async getContractTtl(contractId: string): Promise<number | null> {
+    if (!contractId) {
+      return null;
+    }
+    const contractKey = xdr.LedgerKey.contractData(
+      new xdr.LedgerKeyContractData({
+        contract: new Address(contractId).toScAddress(),
+        key: xdr.ScVal.scvLedgerKeyContractInstance(),
+        durability: xdr.ContractDataDurability.persistent(),
+      })
+    );
+
+    const response = await this.sorobanServer.getLedgerEntries(contractKey);
+    const entry = response?.entries?.[0];
+    if (!entry) {
+      return null;
+    }
+    const liveUntil = entry.liveUntilLedgerSeq;
+    const latestLedger = response.latestLedger;
+    if (liveUntil === undefined || latestLedger === undefined) {
+      return null;
+    }
+    return Math.max(0, liveUntil - latestLedger);
+  }
+
+  /**
+   * Simulates a transaction envelope without submitting it (#1633).
+   *
+   * Decodes the base64 XDR envelope, runs `simulateTransaction`, and returns
+   * the simulation result. Intended for admin debugging only.
+   */
+  async simulateTransaction(envelopeXdr: string): Promise<{
+    success: boolean;
+    error?: string;
+    latestLedger?: number;
+    minResourceFee?: string;
+    result?: unknown;
+  }> {
+    let tx: Transaction;
+    try {
+      tx = new Transaction(envelopeXdr, this.networkPassphrase);
+    } catch (err: any) {
+      throw new BadRequestException({
+        code: 'STELLAR_INVALID_ENVELOPE',
+        detail: err?.message ?? 'Unable to decode transaction envelope',
+      });
+    }
+
+    const simulation = await this.sorobanServer.simulateTransaction(tx);
+    if (SorobanRpc.Api.isSimulationError(simulation)) {
+      return {
+        success: false,
+        error: simulation.error,
+        latestLedger: simulation.latestLedger,
+      };
+    }
+
+    const success = simulation as SorobanRpc.Api.SimulateTransactionSuccessResponse;
+    return {
+      success: true,
+      latestLedger: success.latestLedger,
+      minResourceFee: success.minResourceFee,
+      result: success.result,
+    };
+  }
+
   // ── Private helpers ───────────────────────────────────────────────────────
 
   private ensureSecretKeyConfigured(): void {
@@ -586,9 +684,22 @@ export class StellarService implements OnApplicationShutdown {
         .setTimeout(30)
         .build();
 
-      const prepared = await this.sorobanServer.prepareTransaction(tx);
-      (prepared as any).sign(issuerKeypair);
-      const result = await this.sorobanServer.sendTransaction(prepared as any);
+      // #1633 — validate the simulation result before submitting anything.
+      // A failed simulation must never reach sendTransaction (it would burn a
+      // base fee and pollute transaction history with a guaranteed failure).
+      const simulation = await this.sorobanServer.simulateTransaction(tx);
+      if (SorobanRpc.Api.isSimulationError(simulation)) {
+        status = 'simulation_failed';
+        throw new BadRequestException({
+          code: 'STELLAR_SIMULATION_FAILED',
+          detail: simulation.error,
+          ledger: simulation.latestLedger,
+        });
+      }
+
+      const assembled = SorobanRpc.assembleTransaction(tx, simulation).build();
+      assembled.sign(issuerKeypair);
+      const result = await this.sorobanServer.sendTransaction(assembled);
       this.logger.log(`Contract ${method} tx: ${result.hash}`);
       return result.hash;
     } catch (err: any) {

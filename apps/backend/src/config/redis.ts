@@ -121,7 +121,121 @@ export const cacheKeys = {
   courseList: () => 'courses:list',
   course: (id: string | number) => `courses:${id}`,
   userProfile: (id: string | number) => `users:profile:${id}`,
+  referralRateLimit: (ip: string) => `referral:ratelimit:${ip}`,
 };
+
+/** Sliding-window state for the referral rate limiter. */
+export interface ReferralRateLimitState {
+  /** Number of failed attempts recorded within the current window. */
+  count: number;
+  /** Epoch milliseconds of the oldest attempt still inside the window. */
+  oldestAttemptAt: number | null;
+  /** Epoch milliseconds at which the oldest attempt expires. */
+  expiresAt: number | null;
+}
+
+/**
+ * Read the current referral rate-limit state for an IP. Returns a zeroed
+ * state on miss or when Redis is unavailable, so the limiter fails open
+ * rather than blocking legitimate traffic.
+ */
+export async function getReferralRateLimit(
+  ip: string,
+): Promise<ReferralRateLimitState> {
+  const empty: ReferralRateLimitState = {
+    count: 0,
+    oldestAttemptAt: null,
+    expiresAt: null,
+  };
+
+  const redis = getRedis();
+  if (!redis) {
+    return empty;
+  }
+
+  try {
+    const raw = await redis.get(cacheKeys.referralRateLimit(ip));
+    if (!raw) {
+      return empty;
+    }
+    const parsed = JSON.parse(raw) as Partial<ReferralRateLimitState>;
+    return {
+      count: typeof parsed.count === 'number' ? parsed.count : 0,
+      oldestAttemptAt:
+        typeof parsed.oldestAttemptAt === 'number'
+          ? parsed.oldestAttemptAt
+          : null,
+      expiresAt: typeof parsed.expiresAt === 'number' ? parsed.expiresAt : null,
+    };
+  } catch (err) {
+    console.error('[redis] referral rate limit get failed', ip, err);
+    return empty;
+  }
+}
+
+/**
+ * Record a failed referral attempt for an IP using a sliding window.
+ *
+ * Attempts older than `windowSeconds` are dropped before the new attempt is
+ * appended. The key TTL is refreshed so the window slides forward with each
+ * failure. Returns the updated state (or null when Redis is unavailable).
+ */
+export async function recordReferralFailure(
+  ip: string,
+  windowSeconds: number,
+): Promise<ReferralRateLimitState | null> {
+  const redis = getRedis();
+  if (!redis) {
+    return null;
+  }
+
+  const now = Date.now();
+  const windowMs = windowSeconds * 1000;
+  const key = cacheKeys.referralRateLimit(ip);
+
+  try {
+    const current = await getReferralRateLimit(ip);
+    const withinWindow =
+      current.count > 0 &&
+      current.oldestAttemptAt !== null &&
+      now - current.oldestAttemptAt < windowMs;
+
+    const next: ReferralRateLimitState = withinWindow
+      ? {
+          count: current.count + 1,
+          oldestAttemptAt: current.oldestAttemptAt,
+          expiresAt: (current.oldestAttemptAt as number) + windowMs,
+        }
+      : {
+          count: 1,
+          oldestAttemptAt: now,
+          expiresAt: now + windowMs,
+        };
+
+    await redis.set(key, JSON.stringify(next), 'EX', windowSeconds);
+    return next;
+  } catch (err) {
+    console.error('[redis] referral rate limit record failed', ip, err);
+    return null;
+  }
+}
+
+/**
+ * Clear the referral rate-limit counter for an IP (e.g. after a successful
+ * redemption). No-op when Redis is unavailable.
+ */
+export async function clearReferralRateLimit(ip: string): Promise<void> {
+  const redis = getRedis();
+  if (!redis) {
+    return;
+  }
+
+  try {
+    await redis.del(cacheKeys.referralRateLimit(ip));
+  } catch (err) {
+    console.error('[redis] referral rate limit clear failed', ip, err);
+  }
+}
 
 /** Default TTLs (seconds) for cached entities. */
 export const cacheTtl = {

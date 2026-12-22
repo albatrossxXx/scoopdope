@@ -7,6 +7,8 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import { Cron } from '@nestjs/schedule';
+import { ConfigService } from '@nestjs/config';
 import { Repository } from 'typeorm';
 import { InstructorApplication } from './instructor-application.entity';
 import { UsersService } from '../users/users.service';
@@ -15,6 +17,17 @@ import {
   CreateInstructorApplicationDto,
   ReviewApplicationDto,
 } from './dto/instructor-application.dto';
+
+export const SLA_REMINDER_DAYS = 7;
+export const SLA_ESCALATION_DAYS = 14;
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+
+export type SlaStatus = 'ok' | 'breached' | 'escalated';
+
+export interface InstructorApplicationWithSla extends InstructorApplication {
+  ageDays: number;
+  slaStatus: SlaStatus;
+}
 
 @Injectable()
 export class InstructorApplicationsService {
@@ -26,6 +39,7 @@ export class InstructorApplicationsService {
     private readonly usersService: UsersService,
     private readonly eventEmitter: EventEmitter2,
     private readonly emailService: EmailService,
+    private readonly configService: ConfigService,
   ) {}
 
   async apply(userId: string, dto: CreateInstructorApplicationDto, acceptLanguage = 'en') {
@@ -45,6 +59,10 @@ export class InstructorApplicationsService {
     }
 
     const locale = acceptLanguage.split(',')[0].trim().split('-')[0].toLowerCase();
+    const submittedAt = new Date();
+    const slaBreachAt = new Date(
+      submittedAt.getTime() + SLA_REMINDER_DAYS * MS_PER_DAY,
+    );
     const application = this.repo.create({
       ...dto,
       userId,
@@ -52,6 +70,8 @@ export class InstructorApplicationsService {
       rejectionReason: null,
       reviewedBy: null,
       reviewedAt: null,
+      submittedAt,
+      slaBreachAt,
       locale: ['en', 'es', 'fr', 'ar'].includes(locale) ? locale : 'en',
     });
     const savedApplication = await this.repo.save(application);
@@ -87,13 +107,125 @@ export class InstructorApplicationsService {
     });
   }
 
-  findAll(status?: string) {
+  async findAll(status?: string): Promise<InstructorApplicationWithSla[]> {
     const where = status ? { status: status as any } : {};
-    return this.repo.find({
+    const applications = await this.repo.find({
       where,
       relations: ['user'],
       order: { createdAt: 'DESC' },
     });
+    const now = new Date();
+    return applications.map((application) => this.withSlaInfo(application, now));
+  }
+
+  private withSlaInfo(
+    application: InstructorApplication,
+    now: Date,
+  ): InstructorApplicationWithSla {
+    const ageDays = this.getAgeDays(application, now);
+    let slaStatus: SlaStatus = 'ok';
+    if (application.status === 'pending') {
+      if (ageDays >= SLA_ESCALATION_DAYS) {
+        slaStatus = 'escalated';
+      } else if (ageDays >= SLA_REMINDER_DAYS) {
+        slaStatus = 'breached';
+      }
+    }
+    return { ...application, ageDays, slaStatus };
+  }
+
+  private getAgeDays(application: InstructorApplication, now: Date): number {
+    const submittedAt = application.submittedAt ?? application.createdAt;
+    if (!submittedAt) return 0;
+    const submitted = new Date(submittedAt).getTime();
+    return Math.max(0, Math.floor((now.getTime() - submitted) / MS_PER_DAY));
+  }
+
+  /**
+   * Daily SLA check. Runs at 09:00 every day and sends reminder emails for
+   * pending applications older than 7 days, escalating at 14 days.
+   */
+  @Cron('0 9 * * *')
+  async handleSlaCheckCron(): Promise<void> {
+    if (this.isCronDisabled()) {
+      return;
+    }
+    await this.runSlaCheck(new Date());
+  }
+
+  private isCronDisabled(): boolean {
+    const flag = this.configService?.get<string | boolean>('DISABLE_CRON');
+    return flag === true || flag === 'true' || flag === '1';
+  }
+
+  /**
+   * Testable SLA check that accepts an injected date.
+   */
+  async runSlaCheck(now: Date = new Date()): Promise<{
+    reminded: number;
+    escalated: number;
+  }> {
+    const pending = await this.repo.find({
+      where: { status: 'pending' },
+      relations: ['user'],
+    });
+
+    const reminderRecipients = this.getAdminList('SLA_REMINDER_ADMINS');
+    const escalationRecipients = this.getAdminList('SLA_ESCALATION_ADMINS');
+
+    let reminded = 0;
+    let escalated = 0;
+
+    for (const application of pending) {
+      const ageDays = this.getAgeDays(application, now);
+      if (ageDays < SLA_REMINDER_DAYS) continue;
+
+      const applicantName =
+        application.user?.username || application.user?.email || application.userId;
+
+      if (ageDays >= SLA_ESCALATION_DAYS) {
+        if (escalationRecipients.length > 0) {
+          await this.sendEmailSafely(() =>
+            this.emailService.sendApplicationSlaEscalation(
+              escalationRecipients,
+              application.id,
+              applicantName,
+              ageDays,
+            ),
+          );
+        }
+        escalated += 1;
+      }
+
+      if (reminderRecipients.length > 0) {
+        await this.sendEmailSafely(() =>
+          this.emailService.sendApplicationSlaReminder(
+            reminderRecipients,
+            application.id,
+            applicantName,
+            ageDays,
+          ),
+        );
+      }
+      reminded += 1;
+    }
+
+    if (reminded > 0 || escalated > 0) {
+      this.logger.log(
+        `SLA check complete: ${reminded} reminder(s), ${escalated} escalation(s)`,
+      );
+    }
+
+    return { reminded, escalated };
+  }
+
+  private getAdminList(key: string): string[] {
+    const raw = this.configService?.get<string>(key);
+    if (!raw) return [];
+    return raw
+      .split(',')
+      .map((email) => email.trim())
+      .filter((email) => email.length > 0);
   }
 
   async approve(id: string, adminId: string) {

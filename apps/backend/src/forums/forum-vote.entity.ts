@@ -37,4 +37,9 @@ export class ForumVote {
 
   @CreateDateColumn()
   createdAt: Date;
+
+  // Why: tracks the last vote change so the service can enforce a per-user,
+  // per-post cooldown (60s) and prevent rapid vote/unvote cycling.
+  @Column({ type: 'timestamptz', name: 'voted_at', default: () => 'CURRENT_TIMESTAMP' })
+  votedAt: Date;
 }

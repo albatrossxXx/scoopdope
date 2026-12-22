@@ -104,6 +104,30 @@ export class CollaborationGateway implements OnGatewayConnection, OnGatewayDisco
     return { event: 'joined', courseId, instructorId };
   }
 
+  /**
+   * Join the instructor's personal room so the dashboard can receive live
+   * analytics events (e.g. `active-sessions`) without joining a course room.
+   */
+  @SubscribeMessage('join-instructor')
+  onJoinInstructor(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() data: { instructorId: string },
+  ) {
+    if (!data?.instructorId) return { joined: false };
+    client.join(this.instructorRoom(data.instructorId));
+    return { joined: true, instructorId: data.instructorId };
+  }
+
+  @SubscribeMessage('leave-instructor')
+  onLeaveInstructor(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() data: { instructorId: string },
+  ) {
+    if (!data?.instructorId) return { left: false };
+    client.leave(this.instructorRoom(data.instructorId));
+    return { left: true, instructorId: data.instructorId };
+  }
+
   @SubscribeMessage('heartbeat')
   onHeartbeat(
     @ConnectedSocket() client: Socket,
@@ -296,6 +320,23 @@ export class CollaborationGateway implements OnGatewayConnection, OnGatewayDisco
       studentId,
       at: Date.now(),
     });
+  }
+
+  /**
+   * Server-side helper so other modules (e.g. study sessions) can push live
+   * active-session counts to an instructor's dashboard widget.
+   */
+  broadcastActiveSessions(instructorId: string, count: number): void {
+    this.server.to(this.instructorRoom(instructorId)).emit('active-sessions', {
+      instructorId,
+      count,
+      at: Date.now(),
+    });
+  }
+
+  /** Room name used to target a single instructor's dashboard sockets. */
+  private instructorRoom(instructorId: string): string {
+    return `instructor:${instructorId}`;
   }
 
   private broadcastPresence(courseId: string): void {

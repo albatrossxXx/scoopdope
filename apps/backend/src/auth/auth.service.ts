@@ -7,6 +7,7 @@ import {
   ConflictException,
   HttpException,
   HttpStatus,
+  TooManyRequestsException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
@@ -31,6 +32,26 @@ import * as crypto from 'crypto';
 const LOGIN_RATE_LIMIT_MAX_ATTEMPTS = 5;
 const LOGIN_RATE_LIMIT_WINDOW_MS = 60 * 1000;
 
+// #1606 – Per-IP credential-stuffing protection
+const IP_FAILURE_WINDOW_SECONDS = 900;
+const IP_FAILURE_BLOCK_THRESHOLD = 100;
+const IP_FAILURE_KEY_PREFIX = 'ip_failures:';
+const UNLOCK_TOKEN_TTL_SECONDS = 15 * 60;
+
+/** Minimal Redis surface used for per-IP failure tracking. */
+export interface IpFailureStore {
+  get(key: string): Promise<string | null>;
+  incr(key: string): Promise<number>;
+  expire(key: string, seconds: number): Promise<unknown>;
+  set(key: string, value: string, mode?: string, duration?: number): Promise<unknown>;
+  del(key: string): Promise<unknown>;
+}
+
+/** Verifies an hCaptcha or Cloudflare Turnstile response token. */
+export interface CaptchaVerifier {
+  verify(token: string, remoteIp?: string): Promise<boolean>;
+}
+
 @Injectable()
 export class AuthService {
   private loginAttempts = new Map<string, { count: number; resetAt: number }>();
@@ -46,7 +67,100 @@ export class AuthService {
     @InjectRepository(PasswordResetToken)
     private resetTokenRepo: Repository<PasswordResetToken>,
     private dataSource: DataSource,
+    private ipFailureStore?: IpFailureStore,
+    private captchaVerifier?: CaptchaVerifier,
   ) {}
+
+  private ipFailureKey(ipAddress: string): string {
+    return `${IP_FAILURE_KEY_PREFIX}${ipAddress}`;
+  }
+
+  /**
+   * #1606 – Block an IP that has produced too many cross-account failures
+   * (credential stuffing) within the sliding window.
+   */
+  private async enforceIpFailureBlock(ipAddress?: string): Promise<void> {
+    if (!ipAddress || !this.ipFailureStore) return;
+    const raw = await this.ipFailureStore.get(this.ipFailureKey(ipAddress));
+    const failures = raw ? Number.parseInt(raw, 10) : 0;
+    if (Number.isFinite(failures) && failures > IP_FAILURE_BLOCK_THRESHOLD) {
+      throw new TooManyRequestsException(
+        'Too many failed login attempts from this IP address. Please try again later.',
+      );
+    }
+  }
+
+  /** #1606 – Record a failed login against the originating IP. */
+  private async recordIpFailure(ipAddress?: string): Promise<void> {
+    if (!ipAddress || !this.ipFailureStore) return;
+    const key = this.ipFailureKey(ipAddress);
+    const count = await this.ipFailureStore.incr(key);
+    if (count === 1) {
+      await this.ipFailureStore.expire(key, IP_FAILURE_WINDOW_SECONDS);
+    } else {
+      // Refresh the TTL so the counter always expires 900s after the last failure.
+      await this.ipFailureStore.expire(key, IP_FAILURE_WINDOW_SECONDS);
+    }
+  }
+
+  /**
+   * #1606 – Issue a one-time unlock token for a locked account and email it.
+   * Only the hash is persisted; the raw token lives solely in the email link.
+   */
+  private async sendUnlockEmail(user: User): Promise<void> {
+    const { token, hash, expiresAt } = this.tokenService.generateOpaqueToken(0.25);
+    await this.usersService.update(user.id, {
+      unlockTokenHash: hash,
+      unlockTokenExpiresAt: expiresAt,
+    });
+    await this.mailService.sendAccountUnlockEmail(user.email, token);
+  }
+
+  /**
+   * #1606 – Unlock an account using a one-time email token.
+   * Requires either a valid CAPTCHA response or a matching device fingerprint
+   * so automated unlock attempts are rejected.
+   */
+  async unlockAccount(
+    token: string,
+    options: { captchaToken?: string; deviceFingerprint?: string; ipAddress?: string } = {},
+  ) {
+    if (!token) throw new BadRequestException('Unlock token is required');
+
+    const hash = this.tokenService.hashToken(token);
+    const user = await this.usersService.findByUnlockToken(hash);
+    if (!user) throw new BadRequestException('Invalid or expired unlock token');
+    if (!user.unlockTokenExpiresAt || new Date(user.unlockTokenExpiresAt) < new Date()) {
+      throw new BadRequestException('Unlock token has expired');
+    }
+
+    const captchaOk =
+      !!options.captchaToken &&
+      !!this.captchaVerifier &&
+      (await this.captchaVerifier.verify(options.captchaToken, options.ipAddress));
+    const fingerprintOk =
+      !!options.deviceFingerprint &&
+      !!user.unlockDeviceFingerprint &&
+      options.deviceFingerprint === user.unlockDeviceFingerprint;
+
+    if (!captchaOk && !fingerprintOk) {
+      throw new BadRequestException('A valid CAPTCHA or device fingerprint is required to unlock the account');
+    }
+
+    await this.usersService.updateLoginLockout(user.id, {
+      failedLoginAttempts: 0,
+      lastFailedLoginAt: null,
+      lockedUntil: null,
+    });
+    await this.usersService.update(user.id, {
+      unlockTokenHash: null,
+      unlockTokenExpiresAt: null,
+      unlockDeviceFingerprint: null,
+    });
+
+    await this.auditService.log(AuditAction.ACCOUNT_UNLOCKED, user.id, true, {}, options.ipAddress);
+    return { message: 'Account unlocked successfully. You can now log in.' };
+  }
 
   private enforceLoginRateLimit(ipAddress?: string) {
     const key = ipAddress || 'unknown';
@@ -204,9 +318,11 @@ export class AuthService {
 
   async login(email: string, password: string, mfaToken?: string, ipAddress?: string, userAgent?: string) {
     this.enforceLoginRateLimit(ipAddress);
+    await this.enforceIpFailureBlock(ipAddress);
 
     const user = await this.usersService.findByEmailWithPassword(email);
     if (!user) {
+      await this.recordIpFailure(ipAddress);
       await this.auditService.log(AuditAction.LOGIN_FAILURE, null, false, { email }, ipAddress, userAgent);
       throw new UnauthorizedException('Invalid credentials');
     }
@@ -239,6 +355,7 @@ export class AuthService {
         lockoutDate = new Date(Date.now() + LOCKOUT_MINUTES * 60 * 1000);
       }
       await this.usersService.updateFailedLoginAttempts(user.id, attempts, lockoutDate);
+      await this.recordIpFailure(ipAddress);
       await this.auditService.log(
         AuditAction.LOGIN_FAILURE,
         user.id,
@@ -249,6 +366,7 @@ export class AuthService {
       );
 
       if (lockoutDate) {
+        await this.sendUnlockEmail(user);
         throw new UnauthorizedException(
           `Account has been locked for ${LOCKOUT_MINUTES} minutes due to ${MAX_FAILED_ATTEMPTS} consecutive failed login attempts.`,
         );
@@ -387,6 +505,13 @@ export class AuthService {
       },
       HttpStatus.LOCKED,
     );
+  }
+
+  /** #1606 – Exposed for tests: current per-IP failure counter. */
+  async getIpFailureCount(ipAddress: string): Promise<number> {
+    if (!this.ipFailureStore) return 0;
+    const raw = await this.ipFailureStore.get(this.ipFailureKey(ipAddress));
+    return raw ? Number.parseInt(raw, 10) || 0 : 0;
   }
 
   async refresh(rawRefreshToken: string) {

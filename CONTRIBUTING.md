@@ -171,6 +171,26 @@ cd contracts
 cargo test --all
 ```
 
+### Pre-push hook
+
+The repository ships a Git pre-push hook (`.husky/pre-push`) that guards against breaking contract changes reaching the remote. Husky is installed automatically by `npm install` (via the `prepare` script); if you cloned the repository without running it, install the hooks manually with:
+
+```bash
+npm install
+# or, if dependencies are already installed:
+npm run prepare
+```
+
+When you run `git push`, the hook detects which contracts have modified files compared to your upstream branch and runs `cargo test -p <contract>` for each of them. Contracts with no changes are skipped, so the hook stays fast (typically well under a minute for a single-contract change). If any test — including the Soroban snapshot tests in `test_snapshots/` — fails, the push is blocked before anything is sent to the remote.
+
+To run the hook manually without pushing:
+
+```bash
+.husky/pre-push
+```
+
+In an emergency you can bypass the hook with `git push --no-verify`, but note that CI runs the same tests and will fail the build if a snapshot test is broken.
+
 ### Building contracts
 
 Build all contracts to optimized Wasm using the repository build script:

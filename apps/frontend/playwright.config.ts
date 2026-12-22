@@ -30,6 +30,14 @@ export default defineConfig({
     screenshot: 'only-on-failure',
   },
 
+  /* Visual snapshot baseline settings for FOUC regression tests */
+  expect: {
+    toHaveScreenshot: {
+      maxDiffPixelRatio: 0.01,
+      animations: 'disabled',
+    },
+  },
+
   projects: [
     { name: 'chromium', use: { ...devices['Desktop Chrome'] } },
     { name: 'firefox', use: { ...devices['Desktop Firefox'] } },

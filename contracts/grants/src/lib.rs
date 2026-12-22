@@ -11,14 +11,22 @@ const TTL_EXTEND_TO: u32 = 500;
 // Storage keys
 // =============================================================================
 
+/// Storage keys used by the grants contract.
 #[contracttype]
 pub enum DataKey {
+    /// Address of the contract administrator.
     Admin,
+    /// Address of the token contract used for fund transfers.
     TokenContract,
+    /// Grant record keyed by grant id.
     Grant(u64),                          // id → GrantRecord
+    /// Milestone record keyed by (grant id, milestone index).
     GrantMilestone(u64, u32),            // (grant_id, milestone_idx) → MilestoneRecord
+    /// List of reports submitted for a grant, keyed by grant id.
     GrantReporting(u64),                 // id → Vec<ReportRecord>
+    /// Counter holding the next grant id to be assigned.
     NextGrantId,                         // u64 counter
+    /// List of grant ids belonging to an applicant.
     ApplicantGrants(Address),            // address → Vec<u64>
 }
 
@@ -26,38 +34,61 @@ pub enum DataKey {
 // Types
 // =============================================================================
 
+/// A grant application and its current lifecycle state.
 #[contracttype]
 #[derive(Clone)]
 pub struct GrantRecord {
+    /// Unique identifier of the grant.
     pub id: u64,
+    /// Address of the applicant who owns the grant.
     pub applicant: Address,
+    /// Short title of the grant.
     pub title: String,
+    /// Longer description of the grant.
     pub description: String,
+    /// Total amount of tokens requested for the grant.
     pub total_amount: i128,
+    /// Current status: "pending", "approved", "active", "completed" or "rejected".
     pub status: Symbol,                  // "pending", "approved", "active", "completed", "rejected"
+    /// Ledger timestamp when the grant was created.
     pub created_at: u64,
+    /// Ledger timestamp when the grant was approved (0 if not yet approved).
     pub approved_at: u64,
+    /// Number of milestones the grant is split into.
     pub milestone_count: u32,
 }
 
+/// A single milestone of a grant and its release state.
 #[contracttype]
 #[derive(Clone)]
 pub struct MilestoneRecord {
+    /// Identifier of the grant this milestone belongs to.
     pub grant_id: u64,
+    /// Zero-based index of the milestone within the grant.
     pub milestone_idx: u32,
+    /// Description of the milestone deliverables.
     pub description: String,
+    /// Amount of tokens released when the milestone is completed.
     pub amount: i128,
+    /// Whether the milestone funds have been released.
     pub released: bool,
+    /// Ledger timestamp when the milestone was released (0 if not yet released).
     pub released_at: u64,
 }
 
+/// A progress report submitted by an applicant for a milestone.
 #[contracttype]
 #[derive(Clone)]
 pub struct ReportRecord {
+    /// Identifier of the grant the report belongs to.
     pub grant_id: u64,
+    /// Zero-based index of the milestone the report covers.
     pub milestone_idx: u32,
+    /// Zero-based index of the report within the grant's report list.
     pub report_idx: u32,
+    /// Report content submitted by the applicant.
     pub content: String,
+    /// Ledger timestamp when the report was submitted.
     pub submitted_at: u64,
 }
 
@@ -65,6 +96,7 @@ pub struct ReportRecord {
 // Contract
 // =============================================================================
 
+/// Contract managing milestone-based grants and their fund releases.
 #[contract]
 pub struct GrantsContract;
 
@@ -74,6 +106,14 @@ impl GrantsContract {
     // Admin
     // -------------------------------------------------------------------------
 
+    /// Initializes the contract with an administrator and token contract.
+    ///
+    /// # Parameters
+    /// - `admin`: Address of the administrator, must authorize this call.
+    /// - `token_contract`: Address of the token contract used for transfers.
+    ///
+    /// # Returns
+    /// Nothing. Panics if the contract has already been initialized.
     pub fn initialize(env: Env, admin: Address, token_contract: Address) {
         assert!(
             !env.storage().instance().has(&DataKey::Admin),
@@ -100,14 +140,86 @@ impl GrantsContract {
         );
     }
 
+    /// Returns the address of the contract administrator.
+    ///
+    /// # Parameters
+    /// - `env`: The contract environment.
+    ///
+    /// # Returns
+    /// The administrator `Address` stored during initialization.
     pub fn get_admin(env: Env) -> Address {
         env.storage().instance().get(&DataKey::Admin).unwrap()
+    }
+
+    // -------------------------------------------------------------------------
+    // TTL Management
+    // -------------------------------------------------------------------------
+
+    /// Extends the TTL of all critical storage entries owned by this contract.
+    ///
+    /// Callable by the admin on a scheduled basis (e.g. monthly) to prevent
+    /// instance and persistent storage entries from expiring.
+    pub fn extend_ttl(env: Env, threshold: u32, extend_to: u32) {
+        let admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
+        admin.require_auth();
+
+        env.storage().instance().extend_ttl(threshold, extend_to);
+
+        let next_id: u64 = env.storage().instance().get(&DataKey::NextGrantId).unwrap();
+        for id in 1..next_id {
+            let grant_key = DataKey::Grant(id);
+            if env.storage().persistent().has(&grant_key) {
+                env.storage()
+                    .persistent()
+                    .extend_ttl(&grant_key, threshold, extend_to);
+            }
+
+            let reports_key = DataKey::GrantReporting(id);
+            if env.storage().persistent().has(&reports_key) {
+                env.storage()
+                    .persistent()
+                    .extend_ttl(&reports_key, threshold, extend_to);
+            }
+
+            if let Some(grant) = env
+                .storage()
+                .persistent()
+                .get::<DataKey, GrantRecord>(&grant_key)
+            {
+                let applicant_key = DataKey::ApplicantGrants(grant.applicant);
+                if env.storage().persistent().has(&applicant_key) {
+                    env.storage()
+                        .persistent()
+                        .extend_ttl(&applicant_key, threshold, extend_to);
+                }
+
+                for idx in 0..grant.milestone_count {
+                    let milestone_key = DataKey::GrantMilestone(id, idx);
+                    if env.storage().persistent().has(&milestone_key) {
+                        env.storage()
+                            .persistent()
+                            .extend_ttl(&milestone_key, threshold, extend_to);
+                    }
+                }
+            }
+        }
     }
 
     // -------------------------------------------------------------------------
     // Grant Application
     // -------------------------------------------------------------------------
 
+    /// Submits a new grant application in `pending` status.
+    ///
+    /// # Parameters
+    /// - `applicant`: Address of the applicant, must authorize this call.
+    /// - `title`: Short title of the grant.
+    /// - `description`: Longer description of the grant.
+    /// - `total_amount`: Total token amount requested, must be positive.
+    /// - `milestone_count`: Number of milestones, must be at least one.
+    ///
+    /// # Returns
+    /// The newly assigned grant id.
     pub fn apply_for_grant(
         env: Env,
         applicant: Address,
@@ -195,6 +307,14 @@ impl GrantsContract {
         );
     }
 
+    /// Rejects a pending grant application.
+    ///
+    /// # Parameters
+    /// - `admin`: Address of the administrator, must authorize this call.
+    /// - `grant_id`: Identifier of the grant to reject.
+    ///
+    /// # Returns
+    /// Nothing. Panics if the caller is not the admin or the grant is not pending.
     pub fn reject_grant(env: Env, admin: Address, grant_id: u64) {
         admin.require_auth();
         let stored_admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
@@ -223,6 +343,17 @@ impl GrantsContract {
     // Milestone-Based Fund Release
     // -------------------------------------------------------------------------
 
+    /// Defines a milestone for an existing grant.
+    ///
+    /// # Parameters
+    /// - `admin`: Address of the administrator, must authorize this call.
+    /// - `grant_id`: Identifier of the grant.
+    /// - `milestone_idx`: Zero-based milestone index, must be below the grant's milestone count.
+    /// - `description`: Description of the milestone deliverables.
+    /// - `amount`: Token amount to release for this milestone, must be positive.
+    ///
+    /// # Returns
+    /// Nothing. Panics if the caller is not the admin or the inputs are invalid.
     pub fn set_milestone(
         env: Env,
         admin: Address,
@@ -265,6 +396,16 @@ impl GrantsContract {
         );
     }
 
+    /// Releases the funds of an approved milestone to the grant applicant.
+    ///
+    /// # Parameters
+    /// - `admin`: Address of the administrator, must authorize this call.
+    /// - `grant_id`: Identifier of the grant.
+    /// - `milestone_idx`: Zero-based index of the milestone to release.
+    ///
+    /// # Returns
+    /// Nothing. Transfers the milestone amount to the applicant and marks the
+    /// grant `active` or `completed` as milestones are released.
     pub fn release_milestone_funds(env: Env, admin: Address, grant_id: u64, milestone_idx: u32) {
         admin.require_auth();
         let stored_admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
@@ -348,6 +489,17 @@ impl GrantsContract {
     // Grant Reporting
     // -------------------------------------------------------------------------
 
+    /// Submits a milestone report and automatically releases the milestone funds.
+    ///
+    /// # Parameters
+    /// - `applicant`: Address of the grant applicant, must authorize this call.
+    /// - `grant_id`: Identifier of the grant.
+    /// - `milestone_idx`: Zero-based index of the milestone being reported.
+    /// - `content`: Report content describing the completed work.
+    ///
+    /// # Returns
+    /// Nothing. Records the report, releases the milestone funds to the
+    /// applicant and updates the grant status.
     pub fn submit_report(
         env: Env,
         applicant: Address,
@@ -464,6 +616,13 @@ impl GrantsContract {
     // Reading
     // -------------------------------------------------------------------------
 
+    /// Fetches a grant record by id.
+    ///
+    /// # Parameters
+    /// - `grant_id`: Identifier of the grant.
+    ///
+    /// # Returns
+    /// `Some(GrantRecord)` if the grant exists, otherwise `None`.
     pub fn get_grant(env: Env, grant_id: u64) -> Option<GrantRecord> {
         let key = DataKey::Grant(grant_id);
         let grant = env.storage().persistent().get(&key)?;
@@ -473,6 +632,14 @@ impl GrantsContract {
         Some(grant)
     }
 
+    /// Fetches a milestone record for a grant.
+    ///
+    /// # Parameters
+    /// - `grant_id`: Identifier of the grant.
+    /// - `milestone_idx`: Zero-based index of the milestone.
+    ///
+    /// # Returns
+    /// `Some(MilestoneRecord)` if the milestone exists, otherwise `None`.
     pub fn get_milestone(
         env: Env,
         grant_id: u64,
@@ -486,6 +653,13 @@ impl GrantsContract {
         Some(milestone)
     }
 
+    /// Returns all reports submitted for a grant.
+    ///
+    /// # Parameters
+    /// - `grant_id`: Identifier of the grant.
+    ///
+    /// # Returns
+    /// A vector of `ReportRecord`s, empty if no reports have been submitted.
     pub fn get_grant_reports(env: Env, grant_id: u64) -> Vec<ReportRecord> {
         let key = DataKey::GrantReporting(grant_id);
         match env.storage().persistent().get(&key) {
@@ -499,6 +673,13 @@ impl GrantsContract {
         }
     }
 
+    /// Returns the ids of all grants created by an applicant.
+    ///
+    /// # Parameters
+    /// - `applicant`: Address of the applicant.
+    ///
+    /// # Returns
+    /// A vector of grant ids, empty if the applicant has no grants.
     pub fn get_applicant_grants(env: Env, applicant: Address) -> Vec<u64> {
         let key = DataKey::ApplicantGrants(applicant);
         match env.storage().persistent().get(&key) {
@@ -534,6 +715,15 @@ mod tests {
 
     #[contractimpl]
     impl MockTokenContract {
+        /// Sets the allowance granted by `owner` to `spender`.
+        ///
+        /// # Parameters
+        /// - `owner`: Address granting the allowance, must authorize this call.
+        /// - `spender`: Address allowed to spend on behalf of `owner`.
+        /// - `amount`: Allowance amount, must be non-negative.
+        ///
+        /// # Returns
+        /// Nothing.
         pub fn approve(env: Env, owner: Address, spender: Address, amount: i128) {
             assert!(amount >= 0, "Amount must be non-negative");
             owner.require_auth();
@@ -542,6 +732,16 @@ mod tests {
                 .set(&MockTokenDataKey::Allowance(owner, spender), &amount);
         }
 
+        /// Transfers tokens from `from` to `to` using the spender's allowance.
+        ///
+        /// # Parameters
+        /// - `spender`: Address authorizing the transfer, must authorize this call.
+        /// - `from`: Address the tokens are taken from.
+        /// - `to`: Address the tokens are sent to.
+        /// - `amount`: Amount to transfer, must be positive and within the allowance.
+        ///
+        /// # Returns
+        /// Nothing.
         pub fn transfer_from(
             env: Env,
             spender: Address,

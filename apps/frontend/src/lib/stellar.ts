@@ -235,3 +235,266 @@ export async function getWalletBalance(publicKey: string): Promise<string> {
     return '0.0000000';
   }
 }
+
+/**
+ * Server-side Soroban certificate query helpers.
+ *
+ * These helpers talk directly to the Soroban RPC endpoint using
+ * `@stellar/stellar-sdk` so that public verification pages can read
+ * on-chain certificate data without a backend proxy.
+ */
+
+/** Default Soroban RPC endpoint (testnet). */
+export const SOROBAN_RPC_URL =
+  (typeof process !== 'undefined' && process.env?.NEXT_PUBLIC_SOROBAN_RPC_URL) ||
+  'https://soroban-testnet.stellar.org';
+
+/** Contract ID of the deployed CertificateContract. */
+export const CERTIFICATE_CONTRACT_ID =
+  (typeof process !== 'undefined' &&
+    process.env?.NEXT_PUBLIC_CERTIFICATE_CONTRACT_ID) ||
+  '';
+
+/** Typed representation of an on-chain certificate. */
+export interface CertificateRecord {
+  id: string;
+  owner: string;
+  course_id: string;
+  metadata_url: string;
+  issued_at: number;
+  revoked: boolean;
+  revocationReason: string | null;
+}
+
+/** Convert a Soroban ScVal into a plain JS value. */
+function scValToNative(value: any): any {
+  if (value === null || value === undefined) return null;
+  if (typeof value.toNative === 'function') {
+    try {
+      return value.toNative();
+    } catch {
+      // Fall through to manual decoding.
+    }
+  }
+  if (typeof value.switch === 'function') {
+    const sw = value.switch();
+    // ScValType discriminants from the Stellar XDR definitions.
+    switch (sw) {
+      case 0: // SCV_BOOL
+        return Boolean(value.b?.());
+      case 1: // SCV_VOID
+        return null;
+      case 2: // SCV_ERROR
+        return null;
+      case 3: // SCV_U32
+        return value.u32?.();
+      case 4: // SCV_I32
+        return value.i32?.();
+      case 5: // SCV_U64
+        return Number(value.u64?.());
+      case 6: // SCV_I64
+        return Number(value.i64?.());
+      case 7: // SCV_TIMEPOINT
+        return Number(value.timepoint?.());
+      case 8: // SCV_DURATION
+        return Number(value.duration?.());
+      case 9: // SCV_U128
+        return value.u128?.();
+      case 10: // SCV_I128
+        return value.i128?.();
+      case 11: // SCV_U256
+        return value.u256?.();
+      case 12: // SCV_I256
+        return value.i256?.();
+      case 13: // SCV_BYTES
+        return value.bytes?.();
+      case 14: // SCV_STRING
+        return value.str?.();
+      case 15: // SCV_SYMBOL
+        return value.sym?.();
+      case 16: // SCV_VEC
+        return (value.vec?.() ?? []).map(scValToNative);
+      case 17: // SCV_MAP
+        return (value.map?.() ?? []).reduce(
+          (acc: Record<string, any>, entry: any) => {
+            const key = scValToNative(entry.key());
+            acc[String(key)] = scValToNative(entry.val());
+            return acc;
+          },
+          {},
+        );
+      case 18: // SCV_ADDRESS
+        return value.address?.()?.toString?.() ?? null;
+      default:
+        return null;
+    }
+  }
+  return value;
+}
+
+/** Decode a ScVal that may be a string, symbol, or bytes into a string. */
+function scValToString(value: any): string {
+  const native = scValToNative(value);
+  if (native === null || native === undefined) return '';
+  if (typeof native === 'string') return native;
+  if (native instanceof Uint8Array) {
+    return new TextDecoder().decode(native);
+  }
+  return String(native);
+}
+
+/**
+ * Invoke a read-only contract function via Soroban RPC simulation.
+ * Returns the decoded native result, or `null` when the call fails.
+ */
+async function simulateContractCall(
+  contractId: string,
+  method: string,
+  args: any[],
+): Promise<any | null> {
+  if (!contractId) return null;
+  try {
+    const sdk: any = await import('@stellar/stellar-sdk');
+    const { Contract, TransactionBuilder, BASE_FEE, Networks, Address } = sdk;
+    const rpc = new sdk.rpc.Server(SOROBAN_RPC_URL);
+
+    const contract = new Contract(contractId);
+    const operation = contract.call(method, ...args);
+
+    // Simulation requires a source account; use a well-known zero-ish account
+    // since the call is read-only and never submitted.
+    const sourceAccount = new sdk.Account(
+      'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF',
+      '0',
+    );
+
+    const networkPassphrase =
+      SOROBAN_RPC_URL.includes('testnet')
+        ? Networks.TESTNET
+        : Networks.PUBLIC;
+
+    const tx = new TransactionBuilder(sourceAccount, {
+      fee: BASE_FEE,
+      networkPassphrase,
+    })
+      .addOperation(operation)
+      .setTimeout(30)
+      .build();
+
+    const simulation = await rpc.simulateTransaction(tx);
+    if (!simulation || simulation.error) return null;
+    const retval = simulation.result?.retval;
+    if (!retval) return null;
+    return scValToNative(retval);
+  } catch {
+    return null;
+  }
+}
+
+/** Build an ScVal argument for a string certificate ID. */
+async function stringToScVal(value: string): Promise<any> {
+  const sdk: any = await import('@stellar/stellar-sdk');
+  return sdk.nativeToScVal(value, { type: 'string' });
+}
+
+/**
+ * Query the CertificateContract for a certificate by its on-chain ID.
+ *
+ * Calls `get_certificate(id)` and, when found, also reads revocation state
+ * via `is_revoked(id)` / `get_revocation(id)`.
+ *
+ * @returns The typed certificate record, or `null` when the certificate does
+ *          not exist (so callers can respond with `notFound()`).
+ */
+export async function getCertificateById(
+  id: string,
+): Promise<CertificateRecord | null> {
+  if (!id || !CERTIFICATE_CONTRACT_ID) return null;
+
+  let idArg: any;
+  try {
+    idArg = await stringToScVal(id);
+  } catch {
+    return null;
+  }
+
+  const raw = await simulateContractCall(
+    CERTIFICATE_CONTRACT_ID,
+    'get_certificate',
+    [idArg],
+  );
+  if (raw === null || raw === undefined) return null;
+
+  // The contract may return a struct/map or a tuple. Normalise both shapes.
+  let fields: Record<string, any>;
+  if (Array.isArray(raw)) {
+    fields = {
+      id: raw[0],
+      owner: raw[1],
+      course_id: raw[2],
+      metadata_url: raw[3],
+      issued_at: raw[4],
+    };
+  } else if (typeof raw === 'object') {
+    fields = raw as Record<string, any>;
+  } else {
+    return null;
+  }
+
+  const revoked = await isCertificateRevoked(id);
+  const revocationReason = revoked ? await getRevocationReason(id) : null;
+
+  return {
+    id: fields.id !== undefined ? String(fields.id) : id,
+    owner: fields.owner !== undefined ? String(fields.owner) : '',
+    course_id: fields.course_id !== undefined ? String(fields.course_id) : '',
+    metadata_url:
+      fields.metadata_url !== undefined ? String(fields.metadata_url) : '',
+    issued_at: Number(fields.issued_at ?? 0),
+    revoked,
+    revocationReason,
+  };
+}
+
+/**
+ * Read whether a certificate has been revoked via `is_revoked(id)`.
+ */
+export async function isCertificateRevoked(id: string): Promise<boolean> {
+  if (!id || !CERTIFICATE_CONTRACT_ID) return false;
+  try {
+    const idArg = await stringToScVal(id);
+    const result = await simulateContractCall(
+      CERTIFICATE_CONTRACT_ID,
+      'is_revoked',
+      [idArg],
+    );
+    return Boolean(result);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Read the revocation reason for a certificate via `get_revocation(id)`.
+ * Returns `null` when the certificate is not revoked or no reason is stored.
+ */
+export async function getRevocationReason(id: string): Promise<string | null> {
+  if (!id || !CERTIFICATE_CONTRACT_ID) return null;
+  try {
+    const idArg = await stringToScVal(id);
+    const result = await simulateContractCall(
+      CERTIFICATE_CONTRACT_ID,
+      'get_revocation',
+      [idArg],
+    );
+    if (result === null || result === undefined) return null;
+    if (typeof result === 'string') return result || null;
+    if (typeof result === 'object') {
+      const reason = (result as any).reason ?? (result as any).revocation_reason;
+      if (reason !== undefined && reason !== null) return String(reason);
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}

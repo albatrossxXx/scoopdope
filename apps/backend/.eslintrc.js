@@ -4,10 +4,11 @@ module.exports = {
     project: 'tsconfig.json',
     sourceType: 'module',
   },
-  plugins: ['@typescript-eslint/eslint-plugin'],
+  plugins: ['@typescript-eslint/eslint-plugin', 'security'],
   extends: [
     'plugin:@typescript-eslint/recommended',
     'plugin:prettier/recommended',
+    'plugin:security/recommended',
   ],
   root: true,
   env: {
@@ -35,5 +36,11 @@ module.exports = {
         minimumDescriptionLength: 10,
       },
     ],
+    'security/detect-object-injection': 'warn',
+    'security/detect-non-literal-regexp': 'warn',
+    'security/detect-eval-with-expression': 'error',
+    'security/detect-unsafe-regex': 'error',
+    'security/detect-child-process': 'warn',
+    'security/detect-pseudoRandomBytes': 'error',
   },
 };

@@ -22,6 +22,9 @@ jobs:
   contracts-test:
     name: Contracts - Test, Format, Lint, Audit, Deny
     runs-on: ubuntu-latest
+    # Required status check for branch protection: HIGH/CRITICAL findings
+    # from cargo audit / clippy -- -D warnings block PR merge.
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
 
     steps:
       - name: Checkout
@@ -53,6 +56,16 @@ jobs:
 
       - name: cargo clippy
         run: cargo clippy --all-targets -- -D warnings
+        working-directory: contracts
+
+      - name: cargo doc (fail on missing doc comments)
+        run: |
+          set -o pipefail
+          RUSTDOCFLAGS="-D missing_docs -D warnings" cargo doc --no-deps --workspace 2>&1 | tee /tmp/cargo-doc.log
+          if grep -E "warning|missing documentation" /tmp/cargo-doc.log; then
+            echo "::error::cargo doc emitted warnings; all public contract items must have doc comments."
+            exit 1
+          fi
         working-directory: contracts
 
       - name: cargo audit
@@ -161,8 +174,40 @@ jobs:
           name: wasm-contracts
           path: contracts
 
-      - name: Validate contract ABIs against backend client
+      - name: Validate contract ABIs against WASM exports
         run: node scripts/validate-abis.js
+
+  verify-husky-hooks:
+    name: Contracts - Verify Husky Hooks Installed
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Husky hooks
+        run: npx husky install
+
+      - name: Assert pre-push hook is installed and executable
+        run: |
+          if [ ! -f .husky/pre-push ]; then
+            echo "::error::.husky/pre-push is missing from the checkout"
+            exit 1
+          fi
+          if [ ! -x .husky/pre-push ]; then
+            echo "::error::.husky/pre-push is not executable"
+            exit 1
+          fi
+          echo "Husky pre-push hook is installed and executable."
 
   stellar-testnet-integration:
     name: Stellar - Testnet Integration

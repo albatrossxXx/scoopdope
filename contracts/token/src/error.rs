@@ -15,4 +15,10 @@ pub enum Error {
     InvalidAmount = 4,
     /// The account does not have sufficient balance for this operation.
     InsufficientBalance = 5,
+    /// The provided Merkle proof is invalid.
+    InvalidMerkleProof = 6,
+    /// The claimant has already claimed their airdrop.
+    AlreadyClaimed = 7,
+    /// The airdrop Merkle root has not been set.
+    AirdropRootNotSet = 8,
 }

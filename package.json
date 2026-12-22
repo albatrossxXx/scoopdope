@@ -12,9 +12,11 @@
     "build": "npm run build --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
     "test:integration": "jest --config apps/backend/test/jest-integration.json --runInBand",
-    "lint": "npm run lint --workspaces --if-present"
+    "lint": "npm run lint --workspaces --if-present",
+    "check:licenses": "node scripts/check-licenses.js"
   },
   "devDependencies": {
+    "license-checker": "^25.0.1",
     "typescript": "^5.4.0"
   },
   "dependencies": {

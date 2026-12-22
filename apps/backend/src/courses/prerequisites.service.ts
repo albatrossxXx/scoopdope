@@ -44,9 +44,96 @@ export class PrerequisitesService {
     if (!course) throw new NotFoundException('Course not found');
     if (!prereq) throw new NotFoundException('Prerequisite course not found');
 
+    const cyclePath = await this.detectCycle(courseId, prerequisiteId);
+    if (cyclePath) {
+      throw new UnprocessableEntityException(
+        `Circular prerequisite detected: ${cyclePath.join(' -> ')}`,
+      );
+    }
+
     return this.prereqRepo.save(
       this.prereqRepo.create({ courseId, prerequisiteId, requiredPct }),
     );
+  }
+
+  /**
+   * Detects whether adding `newPrereqId` as a prerequisite of `courseId` would
+   * introduce a cycle. Returns the cycle path (starting and ending at
+   * `courseId`) when a cycle would be created, or null otherwise.
+   */
+  async detectCycle(courseId: string, newPrereqId: string): Promise<string[] | null> {
+    if (courseId === newPrereqId) return [courseId, courseId];
+
+    const visited = new Set<string>();
+    const stack: { id: string; path: string[] }[] = [
+      { id: newPrereqId, path: [courseId, newPrereqId] },
+    ];
+
+    while (stack.length) {
+      const { id: current, path } = stack.pop()!;
+      if (visited.has(current)) continue;
+      visited.add(current);
+
+      const prereqs = await this.prereqRepo.find({ where: { courseId: current } });
+      for (const p of prereqs) {
+        if (p.prerequisiteId === courseId) {
+          return [...path, courseId];
+        }
+        if (!visited.has(p.prerequisiteId)) {
+          stack.push({ id: p.prerequisiteId, path: [...path, p.prerequisiteId] });
+        }
+      }
+    }
+
+    return null;
+  }
+
+  /**
+   * Validates the entire prerequisite graph stored in the database and returns
+   * every cycle found. Each cycle is a list of course IDs where the first and
+   * last entries are the same course.
+   */
+  async validateGraph(): Promise<string[][]> {
+    const all = await this.prereqRepo.find();
+    const adjacency = new Map<string, string[]>();
+    for (const row of all) {
+      const list = adjacency.get(row.courseId) ?? [];
+      list.push(row.prerequisiteId);
+      adjacency.set(row.courseId, list);
+    }
+
+    const cycles: string[][] = [];
+    const seenCycles = new Set<string>();
+    const state = new Map<string, 'visiting' | 'done'>();
+
+    const dfs = (node: string, path: string[]): void => {
+      state.set(node, 'visiting');
+      path.push(node);
+
+      for (const next of adjacency.get(node) ?? []) {
+        const nextState = state.get(next);
+        if (nextState === 'visiting') {
+          const startIndex = path.indexOf(next);
+          const cycle = [...path.slice(startIndex), next];
+          const key = cycle.join('->');
+          if (!seenCycles.has(key)) {
+            seenCycles.add(key);
+            cycles.push(cycle);
+          }
+        } else if (!nextState) {
+          dfs(next, path);
+        }
+      }
+
+      path.pop();
+      state.set(node, 'done');
+    };
+
+    for (const node of adjacency.keys()) {
+      if (!state.has(node)) dfs(node, []);
+    }
+
+    return cycles;
   }
 
   async removePrerequisite(courseId: string, prerequisiteId: string): Promise<void> {
@@ -242,3 +329,120 @@ export class PrerequisitesService {
     };
   }
 }
+
+import { BadRequestException, UnprocessableEntityException } from '@nestjs/common';
+import { PrerequisitesService } from './prerequisites.service';
+
+describe('PrerequisitesService cycle detection', () => {
+  let edges: { courseId: string; prerequisiteId: string }[];
+  let service: PrerequisitesService;
+
+  const buildService = () => {
+    const prereqRepo = {
+      find: jest.fn(async ({ where }: { where?: { courseId?: string } } = {}) =>
+        where?.courseId
+          ? edges.filter((e) => e.courseId === where.courseId)
+          : edges,
+      ),
+      findOne: jest.fn(async ({ where }: { where: { courseId: string; prerequisiteId: string } }) =>
+        edges.find(
+          (e) => e.courseId === where.courseId && e.prerequisiteId === where.prerequisiteId,
+        ) ?? null,
+      ),
+      create: jest.fn((data) => data),
+      save: jest.fn(async (data) => {
+        edges.push(data);
+        return data;
+      }),
+      remove: jest.fn(async () => undefined),
+    };
+    const enrollmentRepo = { find: jest.fn(async () => []) };
+    const courseRepo = {
+      findOne: jest.fn(async ({ where }: { where: { id: string } }) => ({ id: where.id })),
+      find: jest.fn(async () => []),
+    };
+    return new PrerequisitesService(
+      prereqRepo as any,
+      enrollmentRepo as any,
+      courseRepo as any,
+    );
+  };
+
+  beforeEach(() => {
+    edges = [];
+    service = buildService();
+  });
+
+  it('allows a linear chain without cycles', async () => {
+    edges = [{ courseId: 'B', prerequisiteId: 'A' }];
+    expect(await service.detectCycle('C', 'B')).toBeNull();
+    await expect(service.addPrerequisite('C', 'B')).resolves.toBeDefined();
+  });
+
+  it('allows diamond graphs without cycles', async () => {
+    // A -> B, A -> C, B -> D, C -> D (prerequisite edges)
+    edges = [
+      { courseId: 'B', prerequisiteId: 'A' },
+      { courseId: 'C', prerequisiteId: 'A' },
+      { courseId: 'D', prerequisiteId: 'B' },
+      { courseId: 'D', prerequisiteId: 'C' },
+    ];
+    expect(await service.detectCycle('E', 'D')).toBeNull();
+    expect(await service.detectCycle('A', 'D')).toBeNull();
+  });
+
+  it('detects a direct cycle', async () => {
+    edges = [{ courseId: 'B', prerequisiteId: 'A' }];
+    const cycle = await service.detectCycle('A', 'B');
+    expect(cycle).toEqual(['A', 'B', 'A']);
+  });
+
+  it('detects an indirect cycle and reports the path', async () => {
+    edges = [
+      { courseId: 'B', prerequisiteId: 'A' },
+      { courseId: 'C', prerequisiteId: 'B' },
+    ];
+    const cycle = await service.detectCycle('A', 'C');
+    expect(cycle).toEqual(['A', 'C', 'B', 'A']);
+  });
+
+  it('rejects adding a prerequisite that creates a cycle with 422', async () => {
+    edges = [
+      { courseId: 'B', prerequisiteId: 'A' },
+      { courseId: 'C', prerequisiteId: 'B' },
+    ];
+    await expect(service.addPrerequisite('A', 'C')).rejects.toBeInstanceOf(
+      UnprocessableEntityException,
+    );
+    await expect(service.addPrerequisite('A', 'C')).rejects.toThrow(/Circular prerequisite detected/);
+    expect(edges).toHaveLength(2);
+  });
+
+  it('rejects self-prerequisites with 400', async () => {
+    await expect(service.addPrerequisite('A', 'A')).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('validateGraph returns no cycles for a valid graph', async () => {
+    edges = [
+      { courseId: 'B', prerequisiteId: 'A' },
+      { courseId: 'C', prerequisiteId: 'B' },
+      { courseId: 'D', prerequisiteId: 'A' },
+      { courseId: 'D', prerequisiteId: 'C' },
+    ];
+    expect(await service.validateGraph()).toEqual([]);
+  });
+
+  it('validateGraph identifies all existing cycles', async () => {
+    edges = [
+      { courseId: 'B', prerequisiteId: 'A' },
+      { courseId: 'A', prerequisiteId: 'B' },
+      { courseId: 'D', prerequisiteId: 'C' },
+      { courseId: 'C', prerequisiteId: 'D' },
+    ];
+    const cycles = await service.validateGraph();
+    expect(cycles).toHaveLength(2);
+    for (const cycle of cycles) {
+      expect(cycle[0]).toBe(cycle[cycle.length - 1]);
+    }
+  });
+});

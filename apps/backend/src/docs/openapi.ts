@@ -10,7 +10,17 @@ export const openApiSpec = {
   openapi: '3.0.3',
   info: {
     title: 'Backend API',
-    description: 'OpenAPI documentation for the backend REST API.',
+    description: [
+      'OpenAPI documentation for the backend REST API.',
+      '',
+      'For a full integration walkthrough — including authentication (JWT login and token refresh), error handling and retry guidance, webhook signature verification, Stellar wallet linking, rate limiting, versioning and a curl quickstart — see the API Integration Guide: `docs/api-integration-guide.md`.',
+      '',
+      'Conventions:',
+      '- Authentication: send `Authorization: Bearer <accessToken>` on every protected endpoint. Access tokens are short-lived; refresh them with the refresh token flow described in the integration guide.',
+      '- Errors: non-2xx responses return a JSON body with `statusCode`, `message` and `error`. Retry only on `429` and `5xx` responses, honouring the `Retry-After` header when present.',
+      '- Webhooks: outgoing deliveries are signed; verify the signature before processing the payload. Failed deliveries are retried with exponential backoff (1 min, 5 min, 15 min, 1 h, 4 h) and dead-lettered after 5 attempts.',
+      '- Rate limiting: watch the `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset` response headers and back off exponentially when a `429` is returned.',
+    ].join('\n'),
     version: '1.0.0',
   },
   servers: [{ url: '/api', description: 'API base path' }],

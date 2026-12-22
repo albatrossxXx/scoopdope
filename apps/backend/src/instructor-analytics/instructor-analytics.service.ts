@@ -7,6 +7,8 @@ import { Enrollment } from '../enrollments/enrollment.entity';
 import { Progress } from '../progress/progress.entity';
 import { Lesson } from '../courses/lesson.entity';
 import { Course } from '../courses/course.entity';
+import { StudySession } from '../study-sessions/study-session.entity';
+=======
 
 export interface DateRangeFilter {
   from?: Date;
@@ -53,8 +55,45 @@ export interface InstructorAnalyticsSummary {
   weeklyEnrollments: WeeklyEnrollmentPoint[];
 }
 
+export interface LiveEnrollmentPoint {
+  /** Date key (YYYY-MM-DD) */
+  date: string;
+  count: number;
+}
+
+export interface LiveRevenuePoint {
+  /** Date key (YYYY-MM-DD) */
+  date: string;
+  /** Revenue in USD for that day */
+  revenue: number;
+}
+
+export interface LiveCompletionRateRow {
+  courseId: string;
+  courseTitle: string;
+  enrollmentCount: number;
+  totalCompletions: number;
+  /** Completion rate as a percentage (0-100) */
+  completionRate: number;
+}
+
+export interface InstructorLiveMetrics {
+  instructorId: string;
+  /** Enrollments per day for today (hourly buckets are not required; single day series) */
+  enrollmentsToday: LiveEnrollmentPoint[];
+  /** Revenue per day for the current month */
+  revenueThisMonth: LiveRevenuePoint[];
+  /** Completion rate per course */
+  completionRates: LiveCompletionRateRow[];
+  /** Number of study sessions currently active across the instructor's courses */
+  activeStudySessions: number;
+  /** ISO timestamp when these metrics were computed */
+  generatedAt: string;
+}
+
 export interface InstructorCourseAnalytics {
   courseId: string;
+=======
   /** Total number of enrollments */
   totalEnrollments: number;
   /** Number of students who completed the course */
@@ -94,7 +133,10 @@ export class InstructorAnalyticsService {
     private lessonRepo: Repository<Lesson>,
     @InjectRepository(Course)
     private courseRepo: Repository<Course>,
+    @InjectRepository(StudySession)
+    private studySessionRepo: Repository<StudySession>,
     @Inject(CACHE_MANAGER) private cache: Cache,
+=======
     private instructorAssignmentService: InstructorAssignmentService,
   ) {}
 
@@ -195,7 +237,132 @@ export class InstructorAnalyticsService {
   }
 
   /**
+   * Get live metrics for the instructor dashboard: enrollments today,
+   * revenue per day for the current month, completion rate per course and
+   * the number of currently active study sessions. All queries are scoped to
+   * the instructor's own courses.
+   */
+  async getLiveMetrics(instructorId: string): Promise<InstructorLiveMetrics> {
+    const courseIds = await this.resolveInstructorCourseIds(instructorId);
+    const now = new Date();
+    const generatedAt = now.toISOString();
+
+    if (!courseIds.length) {
+      return {
+        instructorId,
+        enrollmentsToday: this.buildEmptyDailySeries(now, 1, 'count'),
+        revenueThisMonth: this.buildEmptyDailySeries(
+          now,
+          this.daysInMonth(now),
+          'revenue',
+        ),
+        completionRates: [],
+        activeStudySessions: 0,
+        generatedAt,
+      };
+    }
+
+    const courses = await this.courseRepo.findByIds(courseIds);
+    const courseMap = new Map(courses.map((c) => [c.id, c]));
+
+    const startOfToday = new Date(
+      Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()),
+    );
+    const startOfMonth = new Date(
+      Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1),
+    );
+
+    const [todayRows, monthRevenueRows, completionRows, activeSessions] =
+      await Promise.all([
+        this.enrollmentRepo
+          .createQueryBuilder('e')
+          .where('e.courseId IN (:...courseIds)', { courseIds })
+          .andWhere('e.enrolledAt >= :startOfToday', { startOfToday })
+          .select("TO_CHAR(e.enrolledAt, 'YYYY-MM-DD')", 'date')
+          .addSelect('COUNT(*)', 'count')
+          .groupBy("TO_CHAR(e.enrolledAt, 'YYYY-MM-DD')")
+          .getRawMany<{ date: string; count: string }>(),
+        this.enrollmentRepo
+          .createQueryBuilder('e')
+          .where('e.courseId IN (:...courseIds)', { courseIds })
+          .andWhere('e.paidAt IS NOT NULL')
+          .andWhere('e.paidAt >= :startOfMonth', { startOfMonth })
+          .select("TO_CHAR(e.paidAt, 'YYYY-MM-DD')", 'date')
+          .addSelect('SUM(e.amountPaidUsd)', 'revenue')
+          .groupBy("TO_CHAR(e.paidAt, 'YYYY-MM-DD')")
+          .getRawMany<{ date: string; revenue: string }>(),
+        this.enrollmentRepo
+          .createQueryBuilder('e')
+          .where('e.courseId IN (:...courseIds)', { courseIds })
+          .select('e.courseId', 'courseId')
+          .addSelect('COUNT(*)', 'enrollmentCount')
+          .addSelect(
+            'SUM(CASE WHEN e.completedAt IS NOT NULL THEN 1 ELSE 0 END)',
+            'completions',
+          )
+          .groupBy('e.courseId')
+          .getRawMany<{
+            courseId: string;
+            enrollmentCount: string;
+            completions: string;
+          }>(),
+        this.countActiveStudySessions(courseIds, now),
+      ]);
+
+    const todayMap = new Map(todayRows.map((r) => [r.date, Number(r.count)]));
+    const enrollmentsToday: LiveEnrollmentPoint[] = this.buildEmptyDailySeries(
+      now,
+      1,
+      'count',
+    ).map((p) => ({ date: p.date, count: todayMap.get(p.date) ?? 0 }));
+
+    const revenueMap = new Map(
+      monthRevenueRows.map((r) => [r.date, Number(r.revenue)]),
+    );
+    const revenueThisMonth: LiveRevenuePoint[] = this.buildEmptyDailySeries(
+      now,
+      this.daysInMonth(now),
+      'revenue',
+    ).map((p) => ({
+      date: p.date,
+      revenue: Math.round((revenueMap.get(p.date) ?? 0) * 100) / 100,
+    }));
+
+    const completionByCourse = new Map(
+      completionRows.map((r) => [r.courseId, r]),
+    );
+    const completionRates: LiveCompletionRateRow[] = courseIds.map(
+      (courseId) => {
+        const row = completionByCourse.get(courseId);
+        const enrollmentCount = Number(row?.enrollmentCount ?? 0);
+        const totalCompletions = Number(row?.completions ?? 0);
+        const completionRate =
+          enrollmentCount > 0
+            ? Math.round((totalCompletions / enrollmentCount) * 10000) / 100
+            : 0;
+        return {
+          courseId,
+          courseTitle: courseMap.get(courseId)?.title ?? 'Unknown Course',
+          enrollmentCount,
+          totalCompletions,
+          completionRate,
+        };
+      },
+    );
+
+    return {
+      instructorId,
+      enrollmentsToday,
+      revenueThisMonth,
+      completionRates,
+      activeStudySessions: activeSessions,
+      generatedAt,
+    };
+  }
+
+  /**
    * Get full analytics dashboard for a specific course, optionally filtered by date range.
+=======
    * When `instructorId` is provided, verifies the course belongs to that instructor
    * (admins bypass the ownership check).
    */
@@ -475,7 +642,78 @@ export class InstructorAnalyticsService {
     return series;
   }
 
+  /** Number of days in the UTC month containing the given date. */
+  private daysInMonth(date: Date): number {
+    return new Date(
+      Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0),
+    ).getUTCDate();
+  }
+
+  /**
+   * Build a zero-filled daily series ending on the given date (UTC), covering
+   * `days` consecutive days. The `mode` selects the value field name.
+   */
+  private buildEmptyDailySeries(
+    end: Date,
+    days: number,
+    mode: 'count',
+  ): LiveEnrollmentPoint[];
+  private buildEmptyDailySeries(
+    end: Date,
+    days: number,
+    mode: 'revenue',
+  ): LiveRevenuePoint[];
+  private buildEmptyDailySeries(
+    end: Date,
+    days: number,
+    mode: 'count' | 'revenue',
+  ): Array<LiveEnrollmentPoint | LiveRevenuePoint> {
+    const series: Array<LiveEnrollmentPoint | LiveRevenuePoint> = [];
+    const endUtc = Date.UTC(
+      end.getUTCFullYear(),
+      end.getUTCMonth(),
+      end.getUTCDate(),
+    );
+    for (let i = days - 1; i >= 0; i--) {
+      const key = new Date(endUtc - i * 86_400_000).toISOString().slice(0, 10);
+      series.push(mode === 'count' ? { date: key, count: 0 } : { date: key, revenue: 0 });
+    }
+    return series;
+  }
+
+  /**
+   * Count study sessions that are currently active for the given courses.
+   * A session is active when it has started, has not ended, and its last
+   * heartbeat is recent (within the active window).
+   */
+  private async countActiveStudySessions(
+    courseIds: string[],
+    now: Date,
+  ): Promise<number> {
+    if (!courseIds.length) return 0;
+
+    const activeWindowMs = 5 * 60 * 1000; // 5 minutes
+    const since = new Date(now.getTime() - activeWindowMs);
+
+    try {
+      const result = await this.studySessionRepo
+        .createQueryBuilder('s')
+        .where('s.courseId IN (:...courseIds)', { courseIds })
+        .andWhere('s.endedAt IS NULL')
+        .andWhere('s.lastHeartbeatAt >= :since', { since })
+        .select('COUNT(*)', 'count')
+        .getRawOne<{ count: string }>();
+      return Number(result?.count ?? 0);
+    } catch (err) {
+      this.logger.debug(
+        `Active study session lookup failed: ${(err as Error).message}`,
+      );
+      return 0;
+    }
+  }
+
   private buildEmptyWeeklySeries(): WeeklyEnrollmentPoint[] {
+=======
     const series: WeeklyEnrollmentPoint[] = [];
     for (let i = this.SUMMARY_WEEKS - 1; i >= 0; i--) {
       const d = this.startOfWeek(new Date(Date.now() - i * 7 * 86_400_000));

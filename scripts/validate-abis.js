@@ -21,12 +21,119 @@
 
 const fs   = require('fs');
 const path = require('path');
+const { execFileSync } = require('child_process');
 
 // ─── Config ───────────────────────────────────────────────────────────────────
 
 const REPO_ROOT  = path.resolve(__dirname, '..');
 const ABI_DIR    = path.join(REPO_ROOT, 'contracts', 'abis');
 const INDEX_FILE = path.join(ABI_DIR, 'index.json');
+
+/**
+ * Optional `--contracts=a,b` filter (used by deploy workflows to validate only
+ * the contracts being deployed). When absent, every contract in index.json is
+ * validated.
+ */
+function parseContractFilter(argv) {
+  for (const arg of argv) {
+    const m = /^--contracts=(.*)$/.exec(arg);
+    if (m) {
+      return new Set(
+        m[1].split(',').map((s) => s.trim()).filter(Boolean),
+      );
+    }
+  }
+  return null;
+}
+
+const CONTRACT_FILTER = parseContractFilter(process.argv.slice(2));
+
+/**
+ * Candidate locations for a compiled contract WASM artifact.
+ */
+function wasmCandidates(contractName) {
+  return [
+    path.join(REPO_ROOT, 'target', 'wasm32-unknown-unknown', 'release', `${contractName}.wasm`),
+    path.join(REPO_ROOT, 'contracts', contractName, 'target', 'wasm32-unknown-unknown', 'release', `${contractName}.wasm`),
+  ];
+}
+
+function findWasmArtifact(contractName) {
+  for (const candidate of wasmCandidates(contractName)) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+/**
+ * Run a command, returning stdout or null if the binary is unavailable / fails.
+ */
+function tryExec(cmd, args) {
+  try {
+    return execFileSync(cmd, args, {
+      encoding: 'utf-8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      maxBuffer: 64 * 1024 * 1024,
+    });
+  } catch (e) {
+    return null;
+  }
+}
+
+/**
+ * Extract exported function names from a WASM artifact.
+ *
+ * Strategy (in order):
+ *   1. `wasm-tools objdump <wasm>` — lists exports.
+ *   2. `wasm-tools print <wasm>`   — WAT text, parse `(export "name" (func ...))`.
+ *   3. `stellar contract inspect --wasm <wasm>` — JSON/table of contract fns.
+ *
+ * Returns { exports: Set<string>, tool: string } or null if no tool worked.
+ */
+function extractWasmExports(wasmPath) {
+  // 1. wasm-tools objdump
+  const objdump = tryExec('wasm-tools', ['objdump', wasmPath]);
+  if (objdump) {
+    const names = new Set();
+    // Lines look like: `  export func[0] <name>` or `  export <name>`
+    const re = /^\s*export\s+(?:func\[\d+\]\s+)?([^\s]+)/gm;
+    let m;
+    while ((m = re.exec(objdump)) !== null) names.add(m[1]);
+    if (names.size > 0) return { exports: names, tool: 'wasm-tools objdump' };
+  }
+
+  // 2. wasm-tools print (WAT)
+  const wat = tryExec('wasm-tools', ['print', wasmPath]);
+  if (wat) {
+    const names = new Set();
+    const re = /\(export\s+"([^"]+)"\s+\(func\b/g;
+    let m;
+    while ((m = re.exec(wat)) !== null) names.add(m[1]);
+    if (names.size > 0) return { exports: names, tool: 'wasm-tools print' };
+  }
+
+  // 3. stellar contract inspect
+  const inspect = tryExec('stellar', ['contract', 'inspect', '--wasm', wasmPath]);
+  if (inspect) {
+    const names = new Set();
+    // Try JSON first.
+    try {
+      const parsed = JSON.parse(inspect);
+      const fns = parsed.functions || (parsed.spec && parsed.spec.functions) || [];
+      for (const fn of fns) {
+        if (fn && typeof fn.name === 'string') names.add(fn.name);
+      }
+    } catch (_) {
+      // Fall back to line-based parsing of table output.
+      const re = /^\s*([A-Za-z_][\w]*)\s*\(/gm;
+      let m;
+      while ((m = re.exec(inspect)) !== null) names.add(m[1]);
+    }
+    if (names.size > 0) return { exports: names, tool: 'stellar contract inspect' };
+  }
+
+  return null;
+}
 
 /**
  * Locations of the TypeScript client types that mirror the contract ABIs.
@@ -141,6 +248,51 @@ function validateAgainstClient(contractName, abiFunctions) {
 
   if (mismatches === 0) {
     pass(`ABI/client function names in sync (${abiNames.size} function(s))`);
+  }
+}
+
+/**
+ * Compare a contract's ABI function names against the compiled WASM's exported
+ * function list. Fails on any bidirectional divergence or missing artifact.
+ */
+function validateAgainstWasm(contractName, abiFunctions) {
+  console.log(`\n🧱  Cross-checking ${contractName} ABI against compiled WASM …`);
+
+  const wasmPath = findWasmArtifact(contractName);
+  if (!wasmPath) {
+    fail(`Compiled WASM artifact not found for ${contractName}. Looked in:\n      ${wasmCandidates(contractName).map((p) => path.relative(REPO_ROOT, p)).join('\n      ')}`);
+    return;
+  }
+
+  const extracted = extractWasmExports(wasmPath);
+  if (!extracted) {
+    fail(`Unable to extract exports from ${path.relative(REPO_ROOT, wasmPath)} (tried wasm-tools objdump/print and stellar contract inspect)`);
+    return;
+  }
+
+  const { exports: wasmExports, tool } = extracted;
+  const abiNames = new Set(
+    (abiFunctions || [])
+      .filter((fn) => fn && typeof fn.name === 'string')
+      .map((fn) => fn.name),
+  );
+
+  let mismatches = 0;
+  for (const name of abiNames) {
+    if (!wasmExports.has(name)) {
+      fail(`ABI function "${name}" in ${contractName} is missing from compiled WASM (${path.relative(REPO_ROOT, wasmPath)})`);
+      mismatches++;
+    }
+  }
+  for (const name of wasmExports) {
+    if (!abiNames.has(name)) {
+      fail(`WASM export "${name}" in ${contractName} is absent from the ABI (undocumented surface)`);
+      mismatches++;
+    }
+  }
+
+  if (mismatches === 0) {
+    pass(`ABI/WASM exports in sync (${abiNames.size} function(s)) via ${tool}`);
   }
 }
 
@@ -289,6 +441,9 @@ function validateAbiFile(contractName, filePath) {
 
     // ── Cross-check against TS client types (#1290) ──────────────────────────
     validateAgainstClient(contractName, abi.functions);
+
+    // ── Cross-check against compiled WASM exports (#1614) ────────────────────
+    validateAgainstWasm(contractName, abi.functions);
   }
 
   // ── Events ─────────────────────────────────────────────────────────────────
@@ -325,6 +480,7 @@ function main() {
 
   for (const entry of index.contracts) {
     if (!entry.name || !entry.file) continue;
+    if (CONTRACT_FILTER && !CONTRACT_FILTER.has(entry.name)) continue;
     validateAbiFile(entry.name, path.join(ABI_DIR, entry.file));
   }
 

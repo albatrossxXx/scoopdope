@@ -246,4 +246,55 @@ export class HealthController {
 
     return result;
   }
+
+  /**
+   * GET /health/ttl
+   *
+   * Contract storage TTL status endpoint. Reports the remaining TTL (in ledgers)
+   * for each contract's critical storage entries so external monitoring can
+   * scrape it and alert before entries expire.
+   */
+  @Get('ttl')
+  @ApiOperation({
+    summary: 'Contract storage TTL status',
+    description:
+      'Returns the remaining TTL (in ledgers) for each contract. Sets alert to true when ' +
+      'any contract has fewer than 100,000 ledgers (~6 months) remaining, indicating that ' +
+      'extend_ttl must be run before data is permanently deleted.',
+  })
+  @ApiResponse({
+    status: 200,
+    description: 'Contract TTL status retrieved',
+    schema: {
+      example: {
+        status: 'ok',
+        threshold: 100000,
+        alert: false,
+        contracts: [
+          { contract: 'certificate', remainingTtl: 250000 },
+          { contract: 'reputation', remainingTtl: 250000 },
+        ],
+      },
+    },
+  })
+  @ApiResponse({ status: 429, description: 'Too many requests' })
+  async checkTtl() {
+    this.logger.debug('Performing contract TTL check', {
+      context: 'HealthController',
+    });
+
+    const result = await this.healthService.getContractTtlStatus();
+
+    if (result.alert) {
+      this.logger.warn('Contract storage TTL below threshold', {
+        context: 'HealthController',
+        threshold: result.threshold,
+        contracts: result.contracts.filter(
+          (c) => c.remainingTtl < result.threshold,
+        ),
+      });
+    }
+
+    return result;
+  }
 }

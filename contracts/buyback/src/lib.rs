@@ -80,6 +80,18 @@ impl BuybackContract {
     // Initialization
     // -------------------------------------------------------------------------
 
+    /// Initializes the buyback contract.
+    ///
+    /// # Parameters
+    /// - `env`: The Soroban environment.
+    /// - `admin`: Address of the contract administrator (must authorize this call).
+    /// - `token_contract`: Address of the BST token contract.
+    /// - `oracle_contract`: Address of the price oracle contract.
+    /// - `dex_contract`: Address of the DEX contract used for buybacks.
+    /// - `dex_pool_id`: Identifier of the BST/XLM DEX pool.
+    ///
+    /// # Returns
+    /// Nothing. Panics if the contract has already been initialized.
     pub fn initialize(
         env: Env,
         admin: Address,
@@ -120,6 +132,19 @@ impl BuybackContract {
     // Configuration
     // -------------------------------------------------------------------------
 
+    /// Updates one or more fields of the buyback configuration.
+    ///
+    /// # Parameters
+    /// - `env`: The Soroban environment.
+    /// - `admin`: Address of the administrator (must authorize this call).
+    /// - `enabled`: Optional new value for whether buybacks are enabled.
+    /// - `price_threshold`: Optional new BST price threshold (in stroops).
+    /// - `max_buyback_amount`: Optional new maximum BST amount per buyback.
+    /// - `min_reserve_balance`: Optional new minimum reserve balance to maintain.
+    /// - `buyback_interval`: Optional new minimum number of ledgers between buybacks.
+    ///
+    /// # Returns
+    /// Nothing. Panics if `admin` is not the stored administrator.
     pub fn update_config(
         env: Env,
         admin: Address,
@@ -157,6 +182,13 @@ impl BuybackContract {
             .publish((CONFIG_UPDATED, symbol_short!("admin")), admin);
     }
 
+    /// Returns the current buyback configuration.
+    ///
+    /// # Parameters
+    /// - `env`: The Soroban environment.
+    ///
+    /// # Returns
+    /// The stored [`BuybackConfig`].
     pub fn get_config(env: Env) -> BuybackConfig {
         env.storage().instance().get(&DataKey::BuybackConfig).unwrap()
     }
@@ -165,6 +197,14 @@ impl BuybackContract {
     // Buyback Logic
     // -------------------------------------------------------------------------
 
+    /// Checks whether a buyback should occur and executes it if all conditions
+    /// are met (enabled, interval elapsed, price above threshold, sufficient reserve).
+    ///
+    /// # Parameters
+    /// - `env`: The Soroban environment.
+    ///
+    /// # Returns
+    /// Nothing. Performs a buyback via the DEX when conditions are satisfied.
     pub fn check_and_execute_buyback(env: Env) {
         let config: BuybackConfig = Self::get_config(env.clone());
         if !config.enabled {
@@ -203,6 +243,16 @@ impl BuybackContract {
         Self::execute_buyback_via_dex(env, max_buyback_xlm, bst_price, symbol_short!("threshold"));
     }
 
+    /// Executes a manual buyback of BST using XLM from the reserve.
+    ///
+    /// # Parameters
+    /// - `env`: The Soroban environment.
+    /// - `admin`: Address of the administrator (must authorize this call).
+    /// - `max_xlm_amount`: Maximum amount of XLM to spend on the buyback.
+    ///
+    /// # Returns
+    /// Nothing. Panics if the caller is not the admin, buybacks are disabled,
+    /// or the reserve is insufficient.
     pub fn manual_buyback(
         env: Env,
         admin: Address,
@@ -227,6 +277,15 @@ impl BuybackContract {
     // Reserve Management
     // -------------------------------------------------------------------------
 
+    /// Adds XLM to the buyback reserve.
+    ///
+    /// # Parameters
+    /// - `env`: The Soroban environment.
+    /// - `from`: Address supplying the funds (must authorize this call).
+    /// - `amount`: Amount of XLM to add; must be positive.
+    ///
+    /// # Returns
+    /// Nothing. Panics if `amount` is not positive or on arithmetic overflow.
     pub fn add_to_reserve(env: Env, from: Address, amount: i128) {
         from.require_auth();
         assert!(amount > 0, "Amount must be positive");
@@ -239,6 +298,13 @@ impl BuybackContract {
         // In Soroban, this would require implementing the transfer logic
     }
 
+    /// Returns the current buyback reserve balance.
+    ///
+    /// # Parameters
+    /// - `env`: The Soroban environment.
+    ///
+    /// # Returns
+    /// The reserve balance in XLM stroops (0 if unset).
     pub fn get_reserve_balance(env: Env) -> i128 {
         env.storage().instance().get(&DataKey::BuybackReserve).unwrap_or(0)
     }
@@ -247,6 +313,14 @@ impl BuybackContract {
     // Analytics
     // -------------------------------------------------------------------------
 
+    /// Computes aggregate analytics across all recorded buybacks.
+    ///
+    /// # Parameters
+    /// - `env`: The Soroban environment.
+    ///
+    /// # Returns
+    /// A [`BuybackAnalytics`] struct with totals, average price, and the
+    /// timestamp of the most recent buyback.
     pub fn get_buyback_analytics(env: Env) -> BuybackAnalytics {
         let history_count: u32 = env.storage().instance().get(&DataKey::BuybackHistoryCount).unwrap_or(0);
         let total_bst_bought: i128 = env.storage().instance().get(&DataKey::TotalBuybackAmount).unwrap_or(0);
@@ -287,6 +361,15 @@ impl BuybackContract {
         }
     }
 
+    /// Returns a paginated slice of the buyback history.
+    ///
+    /// # Parameters
+    /// - `env`: The Soroban environment.
+    /// - `start_index`: Index of the first record to return.
+    /// - `limit`: Maximum number of records to return.
+    ///
+    /// # Returns
+    /// A vector of [`BuybackRecord`] entries in the requested range.
     pub fn get_buyback_history(env: Env, start_index: u32, limit: u32) -> Vec<BuybackRecord> {
         let history_count: u32 = env.storage().instance().get(&DataKey::BuybackHistoryCount).unwrap_or(0);
         let mut history = Vec::new(&env);
@@ -299,6 +382,29 @@ impl BuybackContract {
         }
 
         history
+    }
+
+    // -------------------------------------------------------------------------
+    // TTL management
+    // -------------------------------------------------------------------------
+
+    /// Extends the TTL of the instance storage and all persistent buyback
+    /// history entries so that critical state is never archived.
+    ///
+    /// Callable by the admin on a scheduled basis (e.g. monthly).
+    pub fn extend_ttl(env: Env, threshold: u32, extend_to: u32) {
+        let admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
+        admin.require_auth();
+
+        env.storage().instance().extend_ttl(threshold, extend_to);
+
+        let history_count: u32 = env.storage().instance().get(&DataKey::BuybackHistoryCount).unwrap_or(0);
+        for i in 0..history_count {
+            let key = DataKey::BuybackHistory(i);
+            if env.storage().persistent().has(&key) {
+                env.storage().persistent().extend_ttl(&key, threshold, extend_to);
+            }
+        }
     }
 
     // -------------------------------------------------------------------------

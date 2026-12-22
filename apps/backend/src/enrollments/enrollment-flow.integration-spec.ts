@@ -4,6 +4,7 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { ConflictException, UnprocessableEntityException } from '@nestjs/common';
 import { EnrollmentsService } from './enrollments.service';
 import { Enrollment } from './enrollment.entity';
+import { WaitlistEntry } from './waitlist-entry.entity';
 import { ProgressService } from '../progress/progress.service';
 import { Progress } from '../progress/progress.entity';
 import { CredentialsService } from '../credentials/credentials.service';
@@ -61,10 +62,19 @@ describe('Enrollment flow (integration)', () => {
   let enrollments: EnrollmentsService;
   let progress: ProgressService;
   let enrollmentRepo: ReturnType<typeof inMemoryRepo<Enrollment>>;
+  let waitlistRepo: ReturnType<typeof inMemoryRepo<WaitlistEntry>>;
   let progressRepo: ReturnType<typeof inMemoryRepo<Progress>>;
   let credentialRepo: ReturnType<typeof inMemoryRepo<Credential>>;
   let eventEmitter: { emit: jest.Mock };
   let prerequisites: { enforcePrerequisites: jest.Mock };
+  let course: {
+    id: string;
+    title: string;
+    status: CourseStatus;
+    requiresKyc: boolean;
+    skills: string[];
+    maxEnrollments?: number;
+  };
 
   const stellar = {
     recordEnrollment: jest.fn().mockResolvedValue('tx-enroll'),
@@ -75,12 +85,13 @@ describe('Enrollment flow (integration)', () => {
 
   beforeEach(async () => {
     enrollmentRepo = inMemoryRepo<Enrollment>();
+    waitlistRepo = inMemoryRepo<WaitlistEntry>();
     progressRepo = inMemoryRepo<Progress>();
     credentialRepo = inMemoryRepo<Credential>();
     eventEmitter = { emit: jest.fn() };
     prerequisites = { enforcePrerequisites: jest.fn().mockResolvedValue(undefined) };
 
-    const course = {
+    course = {
       id: courseId,
       title: 'Intro to Stellar',
       status: CourseStatus.PUBLISHED,
@@ -94,6 +105,7 @@ describe('Enrollment flow (integration)', () => {
         ProgressService,
         CredentialsService,
         { provide: getRepositoryToken(Enrollment), useValue: enrollmentRepo },
+        { provide: getRepositoryToken(WaitlistEntry), useValue: waitlistRepo },
         { provide: getRepositoryToken(Progress), useValue: progressRepo },
         { provide: getRepositoryToken(Credential), useValue: credentialRepo },
         { provide: getRepositoryToken(Course), useValue: inMemoryRepo() },
@@ -241,6 +253,95 @@ describe('Enrollment flow (integration)', () => {
         override: true,
       });
       expect(enrollmentRepo.rows).toHaveLength(1);
+    });
+  });
+
+  describe('waitlist automatic promotion', () => {
+    const studentA = 'student-a';
+    const studentB = 'student-b';
+    const studentC = 'student-c';
+
+    const addToWaitlist = async (userId: string, joinedAt: Date) => {
+      const entry = waitlistRepo.create({ userId, courseId, joinedAt } as Partial<WaitlistEntry>);
+      return waitlistRepo.save(entry);
+    };
+
+    beforeEach(() => {
+      course.maxEnrollments = 1;
+    });
+
+    it('enrolls the first waitlisted student when a spot opens and notifies them', async () => {
+      // Student A takes the only spot.
+      await enrollments.enroll(studentA, courseId);
+      expect(enrollmentRepo.rows).toHaveLength(1);
+
+      // Student B joins the waitlist.
+      await addToWaitlist(studentB, new Date('2024-01-01T00:00:00Z'));
+      expect(waitlistRepo.rows).toHaveLength(1);
+
+      eventEmitter.emit.mockClear();
+
+      // Student A unenrolls — the spot opens and B should be promoted automatically.
+      await enrollments.unenroll(studentA, courseId);
+
+      expect(enrollmentRepo.rows).toHaveLength(1);
+      expect(enrollmentRepo.rows[0]).toMatchObject({ userId: studentB, courseId });
+      expect(waitlistRepo.rows).toHaveLength(0);
+      expect(eventEmitter.emit).toHaveBeenCalledWith(
+        'waitlist.enrolled',
+        expect.objectContaining({ userId: studentB, courseId })
+      );
+    });
+
+    it('promotes waitlisted students in joined_at order', async () => {
+      course.maxEnrollments = 2;
+      await enrollments.enroll(studentA, courseId);
+      await enrollments.enroll('student-x', courseId);
+
+      // C joined before B, so C must be promoted first.
+      await addToWaitlist(studentC, new Date('2024-01-02T00:00:00Z'));
+      await addToWaitlist(studentB, new Date('2024-01-01T00:00:00Z'));
+
+      await enrollments.unenroll(studentA, courseId);
+
+      expect(enrollmentRepo.rows.map((r) => r.userId)).toEqual(
+        expect.arrayContaining(['student-x', studentB])
+      );
+      expect(enrollmentRepo.rows).toHaveLength(2);
+      expect(waitlistRepo.rows.map((r) => r.userId)).toEqual([studentC]);
+    });
+
+    it('does not double-enroll when two spots open concurrently', async () => {
+      course.maxEnrollments = 2;
+      await enrollments.enroll(studentA, courseId);
+      await enrollments.enroll('student-x', courseId);
+      await addToWaitlist(studentB, new Date('2024-01-01T00:00:00Z'));
+
+      // Two cancellations race for the same single waitlisted student.
+      await Promise.all([
+        enrollments.unenroll(studentA, courseId),
+        enrollments.unenroll('student-x', courseId),
+      ]);
+
+      const bEnrollments = enrollmentRepo.rows.filter((r) => r.userId === studentB);
+      expect(bEnrollments).toHaveLength(1);
+      expect(waitlistRepo.rows).toHaveLength(0);
+      expect(
+        eventEmitter.emit.mock.calls.filter(([event]) => event === 'waitlist.enrolled')
+      ).toHaveLength(1);
+    });
+
+    it('does not promote anyone when no waitlist entries exist', async () => {
+      await enrollments.enroll(studentA, courseId);
+      eventEmitter.emit.mockClear();
+
+      await enrollments.unenroll(studentA, courseId);
+
+      expect(enrollmentRepo.rows).toHaveLength(0);
+      expect(eventEmitter.emit).not.toHaveBeenCalledWith(
+        'waitlist.enrolled',
+        expect.anything()
+      );
     });
   });
 });

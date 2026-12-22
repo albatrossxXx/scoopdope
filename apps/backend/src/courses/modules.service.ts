@@ -21,9 +21,40 @@ export class ModulesService {
     return modules.map((m) => this.withLockStatus(m));
   }
 
+  /**
+   * Course structure view: marks unreleased modules as locked and exposes the
+   * release date so clients can render the drip schedule.
+   */
+  async getCourseStructure(courseId: string) {
+    const modules = await this.findByCourse(courseId);
+    return modules.map((mod) => {
+      const locked = mod.isLocked;
+      return {
+        ...mod,
+        locked,
+        releaseDate: mod.releaseDate ? new Date(mod.releaseDate).toISOString() : null,
+      };
+    });
+  }
+
   async findOne(id: string) {
     const mod = await this.repo.findOne({ where: { id } });
     return mod ? this.withLockStatus(mod) : null;
+  }
+
+  /**
+   * Get a single module, enforcing the drip-release gate for students.
+   * Admins/instructors bypass the lock.
+   */
+  async getModule(id: string, role?: string) {
+    const mod = await this.repo.findOne({ where: { id } });
+    if (!mod) throw new NotFoundException('Module not found');
+    if (role !== 'admin' && role !== 'instructor') {
+      if (mod.releaseDate && new Date(mod.releaseDate) > new Date()) {
+        throw new ForbiddenException('Module not yet released');
+      }
+    }
+    return this.withLockStatus(mod);
   }
 
   /** Check if a module is accessible. Admins/instructors bypass the lock. */

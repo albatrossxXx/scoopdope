@@ -31,7 +31,8 @@ ignore = []
 unlicensed = "deny"
 # List of explicitly allowed licenses. Only permissive licenses are allowed;
 # the BSD and Unicode entries are required transitively by the soroban-sdk
-# dependency tree.
+# dependency tree. This list is kept in sync with the npm allowlist in
+# allowed-licenses.json (see scripts/check-licenses.js).
 allow = [
     "MIT",
     "Apache-2.0",
@@ -39,10 +40,12 @@ allow = [
     "BSD-2-Clause",
     "BSD-3-Clause",
     "ISC",
+    "CC0-1.0",
+    "Unlicense",
     "Unicode-DFS-2016",
 ]
 # List of explicitly disallowed licenses
-deny = ["GPL-2.0", "GPL-3.0", "AGPL-3.0"]
+deny = ["GPL-2.0", "GPL-3.0", "AGPL-3.0", "GPL-2.0-only", "GPL-3.0-only", "AGPL-3.0-only"]
 # Lint level for licenses considered copyleft
 copyleft = "deny"
 # Blanket approval or denial for OSI-approved or FSF Free/Libre licenses
@@ -77,3 +80,18 @@ unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 # List of allowed Git repositories
 allow-git = []
+
+# Workspace-wide licence check: `cargo deny check licenses` is run from the
+# repository root and covers every workspace member, including the contracts
+# workspace (see Cargo.toml `members`). Run it for the contracts workspace
+# explicitly with:
+#   cargo deny --manifest-path contracts/Cargo.toml check licenses
+# (or `cargo deny check licenses` from the root when contracts is a member).
+[graph]
+# Lint level for when a crate is not reachable from the workspace
+targets = [
+    { triple = "wasm32-unknown-unknown" },
+]
+all-features = false
+no-default-features = false
+=======

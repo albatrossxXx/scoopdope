@@ -2,7 +2,9 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { CacheModule } from '@nestjs/cache-manager';
 import { DataSource } from 'typeorm';
+import { ForbiddenException } from '@nestjs/common';
 import { LessonsService } from './lessons.service';
+import { ModulesService } from './modules.service';
 import { Lesson } from './lesson.entity';
 import { CourseModule } from './course-module.entity';
 import { Course } from './course.entity';
@@ -16,6 +18,7 @@ import {
 
 describe('LessonsService — Reorder (Integration)', () => {
   let service: LessonsService;
+  let modulesService: ModulesService;
   let module: TestingModule;
   let dataSource: DataSource;
   let lessonRepo: any;
@@ -37,6 +40,7 @@ describe('LessonsService — Reorder (Integration)', () => {
       ],
       providers: [
         LessonsService,
+        ModulesService,
         {
           provide: SearchService,
           useValue: {
@@ -59,6 +63,7 @@ describe('LessonsService — Reorder (Integration)', () => {
       .compile();
 
     service = module.get<LessonsService>(LessonsService);
+    modulesService = module.get<ModulesService>(ModulesService);
     accessControlService = module.get<AccessControlService>(AccessControlService);
     lessonRepo = dataSource.getRepository(Lesson);
     moduleRepo = dataSource.getRepository(CourseModule);
@@ -513,6 +518,65 @@ describe('LessonsService — Reorder (Integration)', () => {
       );
 
       expect(visibleCourseIds).toContain(enrolledOnlyCourse.course.id);
+    });
+  });
+
+  describe('drip content release (releaseDate gating)', () => {
+    const DAY_MS = 24 * 60 * 60 * 1000;
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it('returns 403 for a future-dated module and allows access once time advances past releaseDate', async () => {
+      jest.useFakeTimers();
+      const now = new Date('2025-01-01T00:00:00.000Z');
+      jest.setSystemTime(now);
+
+      const releaseDate = new Date(now.getTime() + 7 * DAY_MS);
+
+      const dripModule = await moduleRepo.save(
+        moduleRepo.create({
+          courseId: testCourse.id,
+          title: 'Drip Module',
+          order: 2,
+          releaseDate,
+        }),
+      );
+
+      const dripLesson = await lessonRepo.save(
+        lessonRepo.create({
+          moduleId: dripModule.id,
+          title: 'Drip Lesson',
+          content: 'Drip Content',
+          order: 0,
+        }),
+      );
+
+      // Before release date: both module and lesson access must be forbidden
+      await expect(modulesService.getModule(dripModule.id)).rejects.toThrow(
+        ForbiddenException,
+      );
+      await expect(service.getLesson(dripLesson.id)).rejects.toThrow(
+        ForbiddenException,
+      );
+
+      // Advance mock time past the release date
+      jest.setSystemTime(new Date(releaseDate.getTime() + DAY_MS));
+
+      const accessibleModule = await modulesService.getModule(dripModule.id);
+      expect(accessibleModule.id).toBe(dripModule.id);
+
+      const accessibleLesson = await service.getLesson(dripLesson.id);
+      expect(accessibleLesson.id).toBe(dripLesson.id);
+    });
+
+    it('allows access to modules without a releaseDate', async () => {
+      const accessibleModule = await modulesService.getModule(testModule.id);
+      expect(accessibleModule.id).toBe(testModule.id);
+
+      const accessibleLesson = await service.getLesson(testLessons[0].id);
+      expect(accessibleLesson.id).toBe(testLessons[0].id);
     });
   });
 });

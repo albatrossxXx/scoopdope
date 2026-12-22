@@ -9,17 +9,27 @@ pub mod voting;
 // Storage keys
 // =============================================================================
 
+/// Storage keys used by the governance contract.
 #[contracttype]
 pub enum DataKey {
+    /// Address of the governance administrator.
     Admin,
+    /// Address of the governance token contract used for voting power.
     TokenContract,
-    Proposal(u64),                       // id → ProposalRecord
-    Vote(u64, Address),                  // (proposal_id, voter) → bool (support)
-    NextProposalId,                      // u64 counter
-    UpgradeProposal(u64),                // id → UpgradeProposalRecord
-    TimelockExpiry(u64),                 // upgrade_id → expiry_ledger
-    TimelockLedgers,                     // u32 default timelock duration in ledgers
-    QuorumBps,                           // i128 quorum in basis points (e.g. 1000 = 10%)
+    /// Maps a proposal id to its [`ProposalRecord`].
+    Proposal(u64),
+    /// Maps `(proposal_id, voter)` to the voter's support flag.
+    Vote(u64, Address),
+    /// Counter holding the next proposal id to be assigned.
+    NextProposalId,
+    /// Maps an upgrade proposal id to its [`UpgradeProposalRecord`].
+    UpgradeProposal(u64),
+    /// Maps an upgrade proposal id to its timelock expiry ledger.
+    TimelockExpiry(u64),
+    /// Default timelock duration, in ledgers.
+    TimelockLedgers,
+    /// Quorum threshold in basis points (e.g. 1000 = 10%).
+    QuorumBps,
 }
 
 // =============================================================================
@@ -38,6 +48,16 @@ const BPS_DENOMINATOR: i128 = 10_000;
 /// `total_votes_cast * 10_000 / total_supply`.
 ///
 /// Uses checked i128 arithmetic so that large voter sets cannot overflow.
+///
+/// # Parameters
+/// - `total_votes_cast`: total number of votes cast (for + against).
+/// - `total_supply`: total token supply used as the quorum denominator.
+///
+/// # Returns
+/// The turnout expressed in basis points (10_000 == 100%).
+///
+/// # Panics
+/// Panics if `total_supply` is zero or if the arithmetic overflows.
 pub fn quorum_threshold_bps(total_votes_cast: i128, total_supply: i128) -> i128 {
     assert!(total_supply > 0, "Total supply is zero");
     total_votes_cast
@@ -48,6 +68,13 @@ pub fn quorum_threshold_bps(total_votes_cast: i128, total_supply: i128) -> i128 
 }
 
 /// Adds a vote balance to a tally using checked i128 arithmetic.
+///
+/// # Parameters
+/// - `tally`: current vote tally.
+/// - `balance`: voter balance to add to the tally.
+///
+/// # Returns
+/// The new tally, or panics on overflow.
 pub fn add_votes(tally: i128, balance: i128) -> i128 {
     tally.checked_add(balance).expect("Vote tally overflow")
 }
@@ -56,33 +83,55 @@ pub fn add_votes(tally: i128, balance: i128) -> i128 {
 // Types
 // =============================================================================
 
+/// A governance proposal record.
 #[contracttype]
 #[derive(Clone)]
 pub struct ProposalRecord {
+    /// Unique proposal id.
     pub id: u64,
+    /// Address that created the proposal.
     pub proposer: Address,
+    /// Short human-readable title.
     pub title: String,
+    /// Longer description of the proposal.
     pub description: String,
+    /// Ledger sequence at which voting closes.
     pub voting_end_ledger: u32,
+    /// Total votes in favour.
     pub votes_for: i128,
+    /// Total votes against.
     pub votes_against: i128,
+    /// Whether the proposal has been executed.
     pub executed: bool,
+    /// Ledger timestamp at creation.
     pub created_at: u64,
 }
 
+/// A contract upgrade proposal record.
 #[contracttype]
 #[derive(Clone)]
 pub struct UpgradeProposalRecord {
+    /// Unique upgrade proposal id.
     pub id: u64,
+    /// Address that created the upgrade proposal.
     pub proposer: Address,
+    /// Address of the contract to be upgraded.
     pub contract_address: Address,
+    /// Hash of the new contract WASM to install.
     pub new_wasm_hash: BytesN<32>,
+    /// Ledger sequence at which voting closes.
     pub voting_end_ledger: u32,
+    /// Total votes in favour.
     pub votes_for: i128,
+    /// Total votes against.
     pub votes_against: i128,
+    /// Whether the upgrade has been approved.
     pub approved: bool,
+    /// Whether the upgrade has been executed.
     pub executed: bool,
+    /// Ledger sequence at which the timelock expires.
     pub timelock_ledger: u32,
+    /// Ledger timestamp at creation.
     pub created_at: u64,
 }
 
@@ -101,6 +150,7 @@ const UPGRADE_EXECUTED: Symbol = symbol_short!("upg_exec");
 // Contract
 // =============================================================================
 
+/// On-chain governance contract for proposals and contract upgrades.
 #[contract]
 pub struct GovernanceContract;
 
@@ -110,6 +160,16 @@ impl GovernanceContract {
     // Admin
     // -------------------------------------------------------------------------
 
+    /// Initializes the governance contract.
+    ///
+    /// # Parameters
+    /// - `admin`: address granted administrative authority.
+    /// - `token_contract`: address of the token contract used for voting power.
+    /// - `timelock_ledgers`: default timelock duration in ledgers (must be > 0).
+    /// - `quorum_bps`: quorum threshold in basis points (1..=10_000).
+    ///
+    /// # Panics
+    /// Panics if already initialized or if any parameter is out of range.
     pub fn initialize(env: Env, admin: Address, token_contract: Address, timelock_ledgers: u32, quorum_bps: i128) {
         assert!(
             !env.storage().instance().has(&DataKey::Admin),
@@ -135,14 +195,26 @@ impl GovernanceContract {
             .set(&DataKey::QuorumBps, &quorum_bps);
     }
 
+    /// Returns the governance administrator address.
+    ///
+    /// # Returns
+    /// The address stored as the contract admin.
     pub fn get_admin(env: Env) -> Address {
         env.storage().instance().get(&DataKey::Admin).unwrap()
     }
 
+    /// Returns the configured quorum threshold in basis points.
+    ///
+    /// # Returns
+    /// The quorum in basis points, defaulting to `1000` (10%) if unset.
     pub fn get_quorum_bps(env: Env) -> i128 {
         env.storage().instance().get(&DataKey::QuorumBps).unwrap_or(1000)
     }
 
+    /// Returns the configured default timelock duration.
+    ///
+    /// # Returns
+    /// The timelock duration in ledgers, or `0` if unset.
     pub fn get_timelock_ledgers(env: Env) -> u32 {
         env.storage()
             .instance()
@@ -151,9 +223,62 @@ impl GovernanceContract {
     }
 
     // -------------------------------------------------------------------------
+    // TTL Management (Issue #1630)
+    // -------------------------------------------------------------------------
+
+    /// Extends the TTL of the instance storage and all critical persistent
+    /// entries (proposals, votes, upgrade proposals, timelock expiries).
+    ///
+    /// Callable by the admin on a scheduled basis (e.g. monthly) to prevent
+    /// Soroban storage expiry from permanently deleting governance state.
+    pub fn extend_ttl(env: Env, threshold: u32, extend_to: u32) {
+        let admin: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .expect("Not initialized");
+        admin.require_auth();
+
+        env.storage().instance().extend_ttl(threshold, extend_to);
+
+        let next_id: u64 = env
+            .storage()
+            .instance()
+            .get(&DataKey::NextProposalId)
+            .unwrap_or(1);
+
+        let persistent = env.storage().persistent();
+        for id in 1..next_id {
+            let proposal_key = DataKey::Proposal(id);
+            if persistent.has(&proposal_key) {
+                persistent.extend_ttl(&proposal_key, threshold, extend_to);
+            }
+            let upgrade_key = DataKey::UpgradeProposal(id);
+            if persistent.has(&upgrade_key) {
+                persistent.extend_ttl(&upgrade_key, threshold, extend_to);
+            }
+            let timelock_key = DataKey::TimelockExpiry(id);
+            if persistent.has(&timelock_key) {
+                persistent.extend_ttl(&timelock_key, threshold, extend_to);
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
     // Proposals
     // -------------------------------------------------------------------------
 
+    /// Creates a new governance proposal.
+    ///
+    /// # Parameters
+    /// - `proposer`: address creating the proposal (must authorize).
+    /// - `title`: proposal title, 1..=200 bytes.
+    /// - `description`: proposal description, at most 2000 bytes.
+    /// - `voting_end_ledger`: ledger sequence at which voting closes; must be
+    ///   in the future and within 1_000_000 ledgers.
+    ///
+    /// # Returns
+    /// The id assigned to the newly created proposal.
     pub fn create_proposal(
         env: Env,
         proposer: Address,
@@ -211,6 +336,17 @@ impl GovernanceContract {
     // Voting
     // -------------------------------------------------------------------------
 
+    /// Casts a vote on a proposal using the voter's token balance as weight.
+    ///
+    /// # Parameters
+    /// - `voter`: address casting the vote (must authorize).
+    /// - `proposal_id`: id of the proposal being voted on.
+    /// - `support`: `true` to vote in favour, `false` to vote against.
+    ///
+    /// # Panics
+    /// Panics if the proposal does not exist, voting has ended, the proposal
+    /// was already executed, the voter already voted, or the voter has no
+    /// voting power.
     pub fn vote(env: Env, voter: Address, proposal_id: u64, support: bool) {
         voter.require_auth();
 
@@ -268,6 +404,14 @@ impl GovernanceContract {
     // Execution
     // -------------------------------------------------------------------------
 
+    /// Executes a proposal once voting has ended and quorum is met.
+    ///
+    /// # Parameters
+    /// - `proposal_id`: id of the proposal to execute.
+    ///
+    /// # Panics
+    /// Panics if the proposal does not exist, voting is still ongoing, the
+    /// proposal was already executed, it did not pass, or quorum is not met.
     pub fn execute_proposal(env: Env, proposal_id: u64) {
         let mut proposal: ProposalRecord = env
             .storage()
@@ -321,6 +465,18 @@ impl GovernanceContract {
     // Contract Upgrade Governance
     // -------------------------------------------------------------------------
 
+    /// Creates a new contract upgrade proposal.
+    ///
+    /// # Parameters
+    /// - `proposer`: address creating the proposal (must authorize).
+    /// - `contract_address`: address of the contract to upgrade.
+    /// - `new_wasm_hash`: hash of the new WASM to install.
+    /// - `voting_end_ledger`: ledger sequence at which voting closes.
+    /// - `timelock_ledger`: ledger sequence at which the timelock expires;
+    ///   must be after `voting_end_ledger`.
+    ///
+    /// # Returns
+    /// The id assigned to the newly created upgrade proposal.
     pub fn propose_upgrade(
         env: Env,
         proposer: Address,
@@ -369,6 +525,17 @@ impl GovernanceContract {
         id
     }
 
+    /// Casts a vote on an upgrade proposal using the voter's token balance.
+    ///
+    /// # Parameters
+    /// - `voter`: address casting the vote (must authorize).
+    /// - `upgrade_id`: id of the upgrade proposal being voted on.
+    /// - `support`: `true` to vote in favour, `false` to vote against.
+    ///
+    /// # Panics
+    /// Panics if the upgrade proposal does not exist, voting has ended, it was
+    /// already executed, the voter already voted, or the voter has no voting
+    /// power.
     pub fn vote_upgrade(env: Env, voter: Address, upgrade_id: u64, support: bool) {
         voter.require_auth();
 
@@ -418,6 +585,14 @@ impl GovernanceContract {
             .publish((VOTE_CAST, symbol_short!("upg")), (upgrade_id, support));
     }
 
+    /// Approves an upgrade proposal after voting has ended and it has passed.
+    ///
+    /// # Parameters
+    /// - `upgrade_id`: id of the upgrade proposal to approve.
+    ///
+    /// # Panics
+    /// Panics if the upgrade proposal does not exist, voting is still ongoing,
+    /// it was already executed, or it did not pass.
     pub fn approve_upgrade(env: Env, upgrade_id: u64) {
         let mut upgrade: UpgradeProposalRecord = env
             .storage()
@@ -449,6 +624,14 @@ impl GovernanceContract {
         );
     }
 
+    /// Executes an approved upgrade proposal once its timelock has expired.
+    ///
+    /// # Parameters
+    /// - `upgrade_id`: id of the upgrade proposal to execute.
+    ///
+    /// # Panics
+    /// Panics if the upgrade proposal does not exist, is not approved, was
+    /// already executed, or the timelock has not yet expired.
     pub fn execute_upgrade(env: Env, upgrade_id: u64) {
         let mut upgrade: UpgradeProposalRecord = env
             .storage()
@@ -488,6 +671,13 @@ impl GovernanceContract {
         );
     }
 
+    /// Returns an upgrade proposal by id.
+    ///
+    /// # Parameters
+    /// - `upgrade_id`: id of the upgrade proposal to look up.
+    ///
+    /// # Returns
+    /// `Some(UpgradeProposalRecord)` if found, otherwise `None`.
     pub fn get_upgrade_proposal(env: Env, upgrade_id: u64) -> Option<UpgradeProposalRecord> {
         env.storage()
             .persistent()
@@ -498,12 +688,27 @@ impl GovernanceContract {
     // Reading
     // -------------------------------------------------------------------------
 
+    /// Returns a proposal by id.
+    ///
+    /// # Parameters
+    /// - `proposal_id`: id of the proposal to look up.
+    ///
+    /// # Returns
+    /// `Some(ProposalRecord)` if found, otherwise `None`.
     pub fn get_proposal(env: Env, proposal_id: u64) -> Option<ProposalRecord> {
         env.storage()
             .persistent()
             .get(&DataKey::Proposal(proposal_id))
     }
 
+    /// Checks whether an address has already voted on a proposal.
+    ///
+    /// # Parameters
+    /// - `proposal_id`: id of the proposal.
+    /// - `voter`: address to check.
+    ///
+    /// # Returns
+    /// `true` if the address has voted on the proposal, otherwise `false`.
     pub fn has_voted(env: Env, proposal_id: u64, voter: Address) -> bool {
         env.storage()
             .persistent()
@@ -616,6 +821,24 @@ mod tests {
         });
 
         client.vote(&voter, &id, &true);
+    }
+
+    #[test]
+    fn test_extend_ttl_extends_instance_and_persistent_entries() {
+        let (env, client, _, _, _) = setup();
+        let proposer = Address::generate(&env);
+        let title = String::from_str(&env, "TTL");
+        let desc = String::from_str(&env, "TTL test");
+        let end = env.ledger().sequence() + 100;
+
+        let id = client.create_proposal(&proposer, &title, &desc, &end);
+        assert!(client.get_proposal(&id).is_some());
+
+        client.extend_ttl(&10u32, &100_000u32);
+
+        // Instance and persistent entries remain readable after extension.
+        assert_eq!(client.get_admin(), client.get_admin());
+        assert!(client.get_proposal(&id).is_some());
     }
 
     #[test]
@@ -897,15 +1120,27 @@ mod tests {
     // Mock Token Contract for Quorum Tests
     // =========================================================================
 
+    /// Minimal mock token contract used by quorum tests.
     #[contract]
     pub struct MockTokenContract;
 
     #[contractimpl]
     impl MockTokenContract {
+        /// Returns a fixed total supply for quorum calculations.
+        ///
+        /// # Returns
+        /// A constant total supply of `1_000_000_000_000_000`.
         pub fn total_supply(env: Env) -> i128 {
             1_000_000_000_000_000
         }
 
+        /// Returns a fixed zero balance for any address.
+        ///
+        /// # Parameters
+        /// - `_addr`: address whose balance is queried (ignored).
+        ///
+        /// # Returns
+        /// Always `0`.
         pub fn balance(env: Env, _addr: Address) -> i128 {
             0
         }

@@ -248,6 +248,12 @@ jobs:
         run: npm run test:e2e:ci
         working-directory: apps/frontend
 
+      # Public certificate verification page (/verify/[certificateId]).
+      # Covers valid, revoked and non-existent certificate IDs without login.
+      - name: Run certificate verification Playwright tests
+        run: npx playwright test e2e/certificate-verify.spec.ts
+        working-directory: apps/frontend
+
       - name: Upload test report
         if: always()
         uses: actions/upload-artifact@v4

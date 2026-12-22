@@ -1,65 +1,42 @@
 import { BadRequestException, PayloadTooLargeException, UnprocessableEntityException } from '@nestjs/common';
 import * as AdmZip from 'adm-zip';
+import { fileTypeFromBuffer } from 'file-type';
 
 export const MAX_ASSIGNMENT_UPLOAD_BYTES = 20 * 1024 * 1024;
 
+const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+
+/**
+ * Explicit allowlist of accepted submission file types (issue #1597).
+ * Keyed by the canonical extension; values are the MIME types that may be
+ * reported by the client and/or detected from the file's magic bytes.
+ */
+const ALLOWED_FILE_TYPES: Record<string, { mimes: string[]; detectedMimes: string[] }> = {
+  '.pdf': { mimes: ['application/pdf'], detectedMimes: ['application/pdf'] },
+  '.docx': { mimes: [DOCX_MIME], detectedMimes: ['application/zip', DOCX_MIME] },
+  '.zip': { mimes: ['application/zip', 'application/x-zip-compressed'], detectedMimes: ['application/zip'] },
+  '.png': { mimes: ['image/png'], detectedMimes: ['image/png'] },
+  '.jpg': { mimes: ['image/jpeg', 'image/jpg'], detectedMimes: ['image/jpeg'] },
+};
+
 const OOXML_MAIN_PARTS: Record<string, string> = {
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'word/document.xml',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.template': 'word/document.xml',
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xl/workbook.xml',
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.template': 'xl/workbook.xml',
-  'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'ppt/presentation.xml',
-  'application/vnd.openxmlformats-officedocument.presentationml.slideshow': 'ppt/presentation.xml',
-  'application/vnd.openxmlformats-officedocument.presentationml.template': 'ppt/presentation.xml',
+  [DOCX_MIME]: 'word/document.xml',
 };
 
 const IMAGE_SIGNATURES: Record<string, (buffer: Buffer) => boolean> = {
   'image/jpeg': (buffer) =>
     buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff,
   'image/png': (buffer) => buffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])),
-  'image/gif': (buffer) => ['GIF87a', 'GIF89a'].includes(buffer.toString('ascii', 0, 6)),
-  'image/webp': (buffer) =>
-    buffer.length >= 12 && buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP',
-  'image/bmp': (buffer) => buffer.toString('ascii', 0, 2) === 'BM',
-  'image/tiff': (buffer) =>
-    buffer.length >= 4 &&
-    (buffer.subarray(0, 4).equals(Buffer.from([0x49, 0x49, 0x2a, 0x00])) ||
-      buffer.subarray(0, 4).equals(Buffer.from([0x4d, 0x4d, 0x00, 0x2a]))),
-  'image/x-icon': (buffer) =>
-    buffer.length >= 4 && buffer.subarray(0, 4).equals(Buffer.from([0x00, 0x00, 0x01, 0x00])),
-  'image/vnd.microsoft.icon': (buffer) =>
-    buffer.length >= 4 && buffer.subarray(0, 4).equals(Buffer.from([0x00, 0x00, 0x01, 0x00])),
-  'image/avif': (buffer) => hasIsoBmffBrand(buffer, ['avif', 'avis']),
-  'image/heic': (buffer) => hasIsoBmffBrand(buffer, ['heic', 'heix', 'hevc', 'hevx']),
 };
 
-function hasIsoBmffBrand(buffer: Buffer, brands: string[]): boolean {
-  return (
-    buffer.length >= 12 &&
-    buffer.toString('ascii', 4, 8) === 'ftyp' &&
-    brands.some((brand) => buffer.toString('ascii', 8, 12) === brand)
-  );
-}
-
-function hasSafeSvgSignature(buffer: Buffer): boolean {
-  let text: string;
-  try {
-    text = new TextDecoder('utf-8', { fatal: true }).decode(buffer);
-  } catch {
-    return false;
-  }
-
-  return (
-    /^\s*(?:<\?xml\s[^?]*\?>\s*)?(?:<!--[\s\S]*?-->\s*)*<svg\b/i.test(text) &&
-    !/<\s*(?:script|foreignObject)\b/i.test(text) &&
-    !/\bon[a-z]+\s*=/i.test(text) &&
-    !/javascript\s*:/i.test(text) &&
-    !/<!DOCTYPE|<!ENTITY/i.test(text)
-  );
-}
-
 function hasZipSignature(buffer: Buffer): boolean {
-  return buffer.length >= 4 && buffer[0] === 0x50 && buffer[1] === 0x4b && [0x03, 0x05, 0x07].includes(buffer[2]) && [0x04, 0x06, 0x08].includes(buffer[3]);
+  return (
+    buffer.length >= 4 &&
+    buffer[0] === 0x50 &&
+    buffer[1] === 0x4b &&
+    [0x03, 0x05, 0x07].includes(buffer[2]) &&
+    [0x04, 0x06, 0x08].includes(buffer[3])
+  );
 }
 
 function hasValidOpenXmlPackage(mimetype: string, buffer: Buffer): boolean {
@@ -74,57 +51,71 @@ function hasValidOpenXmlPackage(mimetype: string, buffer: Buffer): boolean {
   }
 }
 
-function matchesMagicBytes(mimetype: string, originalname: string, buffer: Buffer): boolean {
-  if (mimetype === 'application/pdf') {
-    return buffer.length >= 5 && buffer.toString('ascii', 0, 5) === '%PDF-';
-  }
-
-  if (mimetype === 'application/msword') {
-    return (
-      /\.doc$/i.test(originalname) &&
-      buffer.length >= 8 &&
-      buffer.subarray(0, 8).equals(Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]))
-    );
-  }
-
-  if (mimetype === 'text/plain') {
-    if (buffer.includes(0)) return false;
-    try {
-      new TextDecoder('utf-8', { fatal: true }).decode(buffer);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  if (mimetype === 'image/svg+xml') return hasSafeSvgSignature(buffer);
-  if (IMAGE_SIGNATURES[mimetype]) return IMAGE_SIGNATURES[mimetype](buffer);
-  if (mimetype.startsWith('application/vnd.openxmlformats-officedocument.')) {
-    return hasValidOpenXmlPackage(mimetype, buffer);
-  }
-
-  return false;
+function hasPdfSignature(buffer: Buffer): boolean {
+  return buffer.length >= 5 && buffer.toString('ascii', 0, 5) === '%PDF-';
 }
 
-export function validateAssignmentUpload(file?: Express.Multer.File): void {
+function extensionOf(originalname: string): string {
+  const match = /(\.[A-Za-z0-9]+)$/.exec(originalname ?? '');
+  return match ? match[1].toLowerCase() : '';
+}
+
+export async function validateAssignmentUpload(file?: Express.Multer.File): Promise<void> {
   if (!file) throw new BadRequestException('No file uploaded');
   if (file.size > MAX_ASSIGNMENT_UPLOAD_BYTES) {
     throw new PayloadTooLargeException('Assignment files must be 20 MB or smaller');
   }
 
-  const mimetype = file.mimetype.toLowerCase().split(';', 1)[0].trim();
-  if (/\.(?:zip|tar|tgz|gz|rar|7z|bz2|xz)$/i.test(file.originalname)) {
-    throw new UnprocessableEntityException('Archive files are not allowed');
+  const buffer = file.buffer;
+  if (!buffer || buffer.length === 0) {
+    throw new BadRequestException('Uploaded file is empty');
   }
 
-  const allowedMime =
-    mimetype === 'application/pdf' ||
-    mimetype === 'application/msword' ||
-    mimetype === 'text/plain' ||
-    mimetype.startsWith('image/') ||
-    mimetype.startsWith('application/vnd.openxmlformats-officedocument.');
+  const extension = extensionOf(file.originalname);
+  const allowed = ALLOWED_FILE_TYPES[extension];
+  if (!allowed) {
+    throw new UnprocessableEntityException(
+      'File type is not allowed. Accepted types: .pdf, .docx, .zip, .png, .jpg',
+    );
+  }
 
-  if (!allowedMime || !matchesMagicBytes(mimetype, file.originalname, file.buffer)) {
+  const declaredMime = (file.mimetype ?? '').toLowerCase().split(';', 1)[0].trim();
+  if (declaredMime && !allowed.mimes.includes(declaredMime)) {
     throw new UnprocessableEntityException('File type or content is not allowed');
+  }
+
+  // Inspect the actual file signature rather than trusting the client-supplied
+  // Content-Type header or the file extension.
+  const detected = await fileTypeFromBuffer(buffer);
+  if (!detected || !allowed.detectedMimes.includes(detected.mime)) {
+    throw new UnprocessableEntityException('File type or content is not allowed');
+  }
+
+  switch (extension) {
+    case '.pdf':
+      if (!hasPdfSignature(buffer)) {
+        throw new UnprocessableEntityException('File type or content is not allowed');
+      }
+      break;
+    case '.docx':
+      if (!hasValidOpenXmlPackage(DOCX_MIME, buffer)) {
+        throw new UnprocessableEntityException('File type or content is not allowed');
+      }
+      break;
+    case '.zip':
+      if (!hasZipSignature(buffer)) {
+        throw new UnprocessableEntityException('File type or content is not allowed');
+      }
+      break;
+    case '.png':
+    case '.jpg': {
+      const signatureCheck = IMAGE_SIGNATURES[detected.mime];
+      if (!signatureCheck || !signatureCheck(buffer)) {
+        throw new UnprocessableEntityException('File type or content is not allowed');
+      }
+      break;
+    }
+    default:
+      throw new UnprocessableEntityException('File type or content is not allowed');
   }
 }

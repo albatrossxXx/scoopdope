@@ -68,7 +68,11 @@ export class InstructorApplicationsController {
   @ApiResponse({ status: 404, description: 'Not found' })
   @ApiResponse({ status: 429, description: 'Too many requests' })
   @ApiResponse({ status: 500, description: 'Internal server error' })
-  @ApiResponse({ status: 200, description: 'Returns list of applications' })
+  @ApiResponse({
+    status: 200,
+    description:
+      'Returns list of applications, each including ageDays (days since submission) and slaStatus (e.g. on_track, at_risk, breached)',
+  })
   findAll(@Query('status') status?: string) {
     return this.service.findAll(status);
   }

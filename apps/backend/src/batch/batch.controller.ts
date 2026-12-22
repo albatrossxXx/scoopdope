@@ -1,4 +1,15 @@
-import { Body, Controller, Get, Param, Post, Query, Request, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  Post,
+  Query,
+  Request,
+  UseGuards,
+} from '@nestjs/common';
 import { ApiBearerAuth, ApiBody, ApiOperation, ApiQuery, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { RolesGuard } from '../auth/roles.guard';
@@ -18,7 +29,13 @@ export class BatchController {
   ) {}
 
   @Post('users')
+  @HttpCode(HttpStatus.ACCEPTED)
   @ApiOperation({ summary: 'Bulk user operations (update, ban, unban, changeRole, delete)' })
+  @ApiResponse({
+    status: 202,
+    description: 'Batch accepted for asynchronous processing; poll GET /batch/jobs/:jobId',
+    schema: { example: { job_id: 'uuid', status: 'pending' } },
+  })
   @ApiResponse({ status: 400, description: 'Bad request' })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
   @ApiResponse({ status: 403, description: 'Forbidden' })
@@ -35,15 +52,22 @@ export class BatchController {
       },
     },
   })
-  batchUsers(
+  async batchUsers(
     @Body('operations') operations: BatchPayloadItem[],
     @Request() req: { user: { id: string } },
   ) {
-    return this.batchQueueService.createUserBatch(operations, req.user.id);
+    const job = await this.batchQueueService.createUserBatch(operations, req.user.id);
+    return { job_id: job.job_id ?? job.id, status: job.status ?? 'pending' };
   }
 
   @Post('courses')
+  @HttpCode(HttpStatus.ACCEPTED)
   @ApiOperation({ summary: 'Bulk course operations (create, update, delete)' })
+  @ApiResponse({
+    status: 202,
+    description: 'Batch accepted for asynchronous processing; poll GET /batch/jobs/:jobId',
+    schema: { example: { job_id: 'uuid', status: 'pending' } },
+  })
   @ApiResponse({ status: 400, description: 'Bad request' })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
   @ApiResponse({ status: 403, description: 'Forbidden' })
@@ -60,11 +84,12 @@ export class BatchController {
       },
     },
   })
-  batchCourses(
+  async batchCourses(
     @Body('operations') operations: BatchPayloadItem[],
     @Request() req: { user: { id: string } },
   ) {
-    return this.batchQueueService.createCourseBatch(operations, req.user.id);
+    const job = await this.batchQueueService.createCourseBatch(operations, req.user.id);
+    return { job_id: job.job_id ?? job.id, status: job.status ?? 'pending' };
   }
 
   @Get('jobs')
@@ -81,7 +106,22 @@ export class BatchController {
   }
 
   @Get('jobs/:jobId')
-  @ApiOperation({ summary: 'Get batch job status' })
+  @ApiOperation({ summary: 'Get batch job status (poll for pending/running/completed/failed)' })
+  @ApiResponse({
+    status: 200,
+    description: 'Current job status',
+    schema: {
+      example: {
+        id: 'uuid',
+        type: 'users',
+        status: 'running',
+        result: null,
+        error: null,
+        created_at: '2024-01-01T00:00:00.000Z',
+        updated_at: '2024-01-01T00:00:05.000Z',
+      },
+    },
+  })
   @ApiResponse({ status: 400, description: 'Bad request' })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
   @ApiResponse({ status: 403, description: 'Forbidden' })

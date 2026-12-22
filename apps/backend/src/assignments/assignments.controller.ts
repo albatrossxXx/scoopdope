@@ -8,7 +8,10 @@ import {
   UseGuards,
   UseInterceptors,
   UploadedFile,
+  Res,
+  BadRequestException,
 } from '@nestjs/common';
+import { Response } from 'express';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { AssignmentsService } from './assignments.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
@@ -19,7 +22,12 @@ import { CurrentUser } from '../auth/current-user.decorator';
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiConsumes, ApiBody, ApiResponse } from '@nestjs/swagger';
 import { RubricScore } from './peer-review.entity';
 import { User } from '../users/user.entity';
-import { MAX_ASSIGNMENT_UPLOAD_BYTES, validateAssignmentUpload } from './assignment-upload.validation';
+import {
+  MAX_ASSIGNMENT_UPLOAD_BYTES,
+  validateAssignmentUpload,
+  ALLOWED_SUBMISSION_MIME_TYPES,
+} from './assignment-upload.validation';
+import { SubmissionStorageService } from './submission-storage.service';
 
 interface CreateAssignmentPayload {
   title: string;
@@ -31,7 +39,10 @@ interface CreateAssignmentPayload {
 @ApiTags('assignments')
 @Controller('assignments')
 export class AssignmentsController {
-  constructor(private assignmentsService: AssignmentsService) {}
+  constructor(
+    private assignmentsService: AssignmentsService,
+    private submissionStorage: SubmissionStorageService,
+  ) {}
 
   @Post()
   @UseGuards(JwtAuthGuard, RolesGuard)
@@ -100,11 +111,49 @@ export class AssignmentsController {
     @Param('id') id: string,
     @UploadedFile() file: Express.Multer.File,
   ) {
+    // Validates extension, declared MIME type and magic bytes; throws 400 on mismatch.
     validateAssignmentUpload(file);
-    // In a real app, you would upload the file to S3/CDN here.
-    // For this implementation, we'll simulate it by using the filename or a mock URL.
-    const fileUrl = `https://cdn.scoopdope.com/submissions/${user.id}/${file.originalname}`;
-    return this.assignmentsService.submitAssignment(user.id, id, fileUrl);
+    // Store in a private S3 bucket; returns the object key, never a public URL.
+    const storageKey = await this.submissionStorage.uploadSubmission({
+      userId: user.id,
+      assignmentId: id,
+      file,
+    });
+    return this.assignmentsService.submitAssignment(user.id, id, storageKey);
+  }
+
+  @Get('submissions/:id/download')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Get a pre-signed download URL for a submission' })
+  @ApiResponse({ status: 400, description: 'Bad request' })
+  @ApiResponse({ status: 401, description: 'Unauthorized' })
+  @ApiResponse({ status: 403, description: 'Forbidden' })
+  @ApiResponse({ status: 404, description: 'Not found' })
+  @ApiResponse({ status: 429, description: 'Too many requests' })
+  @ApiResponse({ status: 500, description: 'Internal server error' })
+  async downloadSubmission(
+    @CurrentUser() user: Pick<User, 'id'>,
+    @Param('id') id: string,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const submission = await this.assignmentsService.getSubmissionForDownload(user.id, id);
+    const storageKey = submission?.fileUrl;
+    if (!storageKey) {
+      throw new BadRequestException('Submission has no stored file');
+    }
+
+    const { url, contentType } = await this.submissionStorage.createPresignedDownloadUrl(storageKey);
+    const safeContentType = ALLOWED_SUBMISSION_MIME_TYPES.includes(contentType)
+      ? contentType
+      : 'application/octet-stream';
+
+    // Force download and never let the browser sniff/execute the stored file.
+    res.setHeader('Content-Disposition', 'attachment');
+    res.setHeader('Content-Type', safeContentType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+
+    return { url, contentType: safeContentType, disposition: 'attachment' };
   }
 
   @Get(':id/my-submission')

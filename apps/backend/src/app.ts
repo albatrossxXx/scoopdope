@@ -5,6 +5,15 @@ const app = express();
 
 // Global request body size limit (1MB) to reject oversized payloads
 const BODY_LIMIT = '1mb';
+
+// Stripe webhook route must receive the raw request body so the signature can be
+// verified with stripe.webhooks.constructEvent. Mount this before the global JSON
+// parser so the payload is not consumed/transformed first.
+app.use(
+  '/api/v1/payments/webhook',
+  express.raw({ type: 'application/json', limit: BODY_LIMIT }),
+);
+
 app.use(express.json({ limit: BODY_LIMIT }));
 app.use(express.urlencoded({ extended: true, limit: BODY_LIMIT }));
 

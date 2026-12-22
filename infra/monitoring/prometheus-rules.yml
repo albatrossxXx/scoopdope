@@ -83,6 +83,110 @@ groups:
           summary: "No recommendations served"
           description: "No recommendation requests in the last 2 hours."
 
+  - name: scoopdope-slo-recording
+    interval: 30s
+    rules:
+      - record: job:http_requests_total:rate5m
+        expr: sum(rate(http_requests_total[5m])) by (job)
+
+      - record: job:http_error_requests_total:rate5m
+        expr: sum(rate(http_requests_total{status_code=~"5.."}[5m])) by (job)
+
+      - record: job:http_requests_total:rate1h
+        expr: sum(rate(http_requests_total[1h])) by (job)
+
+      - record: job:http_error_requests_total:rate1h
+        expr: sum(rate(http_requests_total{status_code=~"5.."}[1h])) by (job)
+
+      - record: job:slo_availability_ratio:7d
+        expr: |
+          1 - (
+            sum(rate(http_requests_total{status_code=~"5.."}[7d]))
+            /
+            sum(rate(http_requests_total[7d]))
+          )
+
+      - record: job:slo_availability_ratio:30d
+        expr: |
+          1 - (
+            sum(rate(http_requests_total{status_code=~"5.."}[30d]))
+            /
+            sum(rate(http_requests_total[30d]))
+          )
+
+      - record: job:slo_latency_ratio:7d
+        expr: |
+          sum(rate(http_request_duration_seconds_bucket{le="0.3"}[7d]))
+          /
+          sum(rate(http_request_duration_seconds_count[7d]))
+
+      - record: job:slo_latency_ratio:30d
+        expr: |
+          sum(rate(http_request_duration_seconds_bucket{le="0.3"}[30d]))
+          /
+          sum(rate(http_request_duration_seconds_count[30d]))
+
+      - record: job:slo_availability_error_budget_burn_rate:1h
+        expr: |
+          (
+            sum(rate(http_requests_total{status_code=~"5.."}[1h]))
+            /
+            sum(rate(http_requests_total[1h]))
+          ) / 0.005
+
+      - record: job:slo_latency_error_budget_burn_rate:1h
+        expr: |
+          (
+            1 - (
+              sum(rate(http_request_duration_seconds_bucket{le="0.3"}[1h]))
+              /
+              sum(rate(http_request_duration_seconds_count[1h]))
+            )
+          ) / 0.05
+
+  - name: scoopdope-slo-alerts
+    interval: 30s
+    rules:
+      - alert: AvailabilitySLOBreach
+        expr: job:slo_availability_ratio:7d < 0.995
+        for: 10m
+        labels:
+          severity: critical
+          page: "true"
+        annotations:
+          summary: "Availability SLO breached ({{ $value | humanizePercentage }} over 7d)"
+          description: "7-day availability is below the 99.5% SLO target."
+
+      - alert: LatencySLOBreach
+        expr: job:slo_latency_ratio:7d < 0.95
+        for: 10m
+        labels:
+          severity: critical
+          page: "true"
+        annotations:
+          summary: "Latency SLO breached ({{ $value | humanizePercentage }} under 300ms over 7d)"
+          description: "Fewer than 95% of requests completed within 300ms over the last 7 days."
+
+      - alert: AvailabilityErrorBudgetBurnRateHigh
+        expr: job:slo_availability_error_budget_burn_rate:1h > 2
+        for: 5m
+        labels:
+          severity: critical
+          page: "true"
+        annotations:
+          summary: "Availability error budget burning at {{ $value }}x normal rate"
+          description: "Availability error budget burn rate exceeds 2x the normal rate; paging on-call."
+
+      - alert: LatencyErrorBudgetBurnRateHigh
+        expr: job:slo_latency_error_budget_burn_rate:1h > 2
+        for: 5m
+        labels:
+          severity: critical
+          page: "true"
+        annotations:
+          summary: "Latency error budget burning at {{ $value }}x normal rate"
+          description: "Latency error budget burn rate exceeds 2x the normal rate; paging on-call."
+
   - name: scoopdope-stellar
     interval: 30s
     rules:

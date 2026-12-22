@@ -81,6 +81,78 @@ export class StudySessionsService {
     return this.sessionRepo.save(session);
   }
 
+  /**
+   * Starts (or resumes) an active study session for a user/course.
+   *
+   * A user may have at most one active (un-ended) session per course at a time,
+   * enforced by the partial unique index `idx_study_sessions_active`
+   * (user_id, course_id) WHERE ended_at IS NULL.
+   *
+   * If an active session already exists it is returned (same id) rather than
+   * creating a duplicate. Concurrent starts are handled via an upsert keyed on
+   * the partial unique index, with a re-fetch fallback for race conditions.
+   */
+  async start(userId: string, courseId: string, lessonId?: string): Promise<StudySession> {
+    const existing = await this.findActiveSession(userId, courseId);
+    if (existing) {
+      return existing;
+    }
+
+    const now = new Date();
+    try {
+      // Upsert keyed on the partial unique index so concurrent starts collapse
+      // into a single active row instead of creating duplicates.
+      const result = await this.sessionRepo
+        .createQueryBuilder()
+        .insert()
+        .into(StudySession)
+        .values({
+          userId,
+          courseId,
+          lessonId,
+          startedAt: now,
+          endedAt: null,
+          durationSeconds: 0,
+        })
+        .onConflict(
+          `("user_id", "course_id") WHERE "ended_at" IS NULL DO UPDATE SET "updated_at" = NOW()`,
+        )
+        .returning('*')
+        .execute();
+
+      const inserted = result.raw?.[0] as StudySession | undefined;
+      if (inserted) {
+        return inserted;
+      }
+    } catch (err) {
+      // Unique-violation race: another request created the active session first.
+      this.logger.debug(
+        `Active session insert conflicted for user ${userId} course ${courseId}; re-fetching`,
+      );
+    }
+
+    const active = await this.findActiveSession(userId, courseId);
+    if (active) {
+      return active;
+    }
+
+    throw new BadRequestException('Unable to start study session');
+  }
+
+  /** Returns the currently active (un-ended) session for a user/course, if any. */
+  private async findActiveSession(
+    userId: string,
+    courseId: string,
+  ): Promise<StudySession | null> {
+    return this.sessionRepo
+      .createQueryBuilder('s')
+      .where('s.userId = :userId', { userId })
+      .andWhere('s.courseId = :courseId', { courseId })
+      .andWhere('s.endedAt IS NULL')
+      .orderBy('s.startedAt', 'DESC')
+      .getOne();
+  }
+
   /** Aggregated study stats for a single user. */
   async getStatsForUser(userId: string): Promise<UserStudyStats> {
     const now = new Date();

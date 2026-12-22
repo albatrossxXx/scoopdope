@@ -7,45 +7,67 @@ use soroban_sdk::{
 // Storage keys
 // =============================================================================
 
+/// Storage keys used by the reputation contract.
 #[contracttype]
 pub enum DataKey {
+    /// Address of the contract administrator.
     Admin,
-    Reputation(Address),                    // user → ReputationRecord
-    ReputationHistory(Address, u32),        // (user, index) → ReputationUpdate
-    ReputationHistoryCount(Address),        // user → u32
-    DecayConfig,                           // DecayConfig
-    TotalReputation,                       // i128
+    /// Maps a user address to their [`ReputationRecord`].
+    Reputation(Address),
+    /// Maps `(user, index)` to a historical [`ReputationUpdate`].
+    ReputationHistory(Address, u32),
+    /// Maps a user address to the number of stored history entries.
+    ReputationHistoryCount(Address),
+    /// Global [`DecayConfig`] applied to all reputation records.
+    DecayConfig,
+    /// Sum of all reputation scores across users.
+    TotalReputation,
 }
 
 // =============================================================================
 // Types
 // =============================================================================
 
+/// Current reputation state for a single user.
 #[contracttype]
 #[derive(Clone)]
 pub struct ReputationRecord {
+    /// Address of the user this record belongs to.
     pub user: Address,
+    /// Current reputation score (always non-negative).
     pub score: i128,
+    /// Reputation level derived from `score`.
     pub level: u8,
+    /// Ledger sequence at which the score was last updated.
     pub last_updated: u32,
+    /// Total number of updates applied to this record.
     pub total_updates: u32,
 }
 
+/// A single entry in a user's reputation history.
 #[contracttype]
 #[derive(Clone)]
 pub struct ReputationUpdate {
+    /// Ledger timestamp at which the update occurred.
     pub timestamp: u32,
+    /// Signed change applied to the user's score.
     pub score_change: i128,
-    pub reason: Symbol, // 'course_complete', 'review', 'decay', 'reward'
+    /// Reason for the update: `course_complete`, `review`, `decay` or `reward`.
+    pub reason: Symbol,
+    /// Optional course identifier associated with the update.
     pub course_id: Option<u64>,
 }
 
+/// Configuration controlling automatic reputation decay.
 #[contracttype]
 #[derive(Clone)]
 pub struct DecayConfig {
+    /// Whether decay is currently applied.
     pub enabled: bool,
-    pub decay_rate: i128, // per ledger (e.g., -1 per 1000 ledgers)
-    pub decay_interval: u32, // ledgers between decay applications
+    /// Decay amount per interval (negative, e.g. `-1` per 1000 ledgers).
+    pub decay_rate: i128,
+    /// Number of ledgers between decay applications.
+    pub decay_interval: u32,
 }
 
 // =============================================================================
@@ -69,6 +91,14 @@ impl ReputationContract {
     // Admin
     // -------------------------------------------------------------------------
 
+    /// Initializes the contract with the given administrator.
+    ///
+    /// # Parameters
+    /// - `env`: The Soroban execution environment.
+    /// - `admin`: Address that will be allowed to administer the contract; must authorize the call.
+    ///
+    /// # Panics
+    /// Panics if the contract has already been initialized.
     pub fn initialize(env: Env, admin: Address) {
         assert!(
             !env.storage().instance().has(&DataKey::Admin),
@@ -87,14 +117,77 @@ impl ReputationContract {
         env.storage().instance().set(&DataKey::TotalReputation, &0_i128);
     }
 
+    /// Returns the address of the contract administrator.
+    ///
+    /// # Parameters
+    /// - `env`: The Soroban execution environment.
+    ///
+    /// # Returns
+    /// The administrator [`Address`] stored during initialization.
     pub fn get_admin(env: Env) -> Address {
         env.storage().instance().get(&DataKey::Admin).unwrap()
+    }
+
+    // -------------------------------------------------------------------------
+    // TTL Management
+    // -------------------------------------------------------------------------
+
+    /// Extends the TTL of the contract's instance storage and all persistent
+    /// reputation/history entries. Callable by the admin on a scheduled basis
+    /// to prevent storage expiry and data loss.
+    pub fn extend_ttl(env: Env, threshold: u32, extend_to: u32) {
+        let admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
+        admin.require_auth();
+
+        env.storage().instance().extend_ttl(threshold, extend_to);
+
+        // Extend persistent entries for every user that has a reputation record.
+        // History entries are keyed by (user, index) and are extended alongside
+        // the user's record up to the recorded history count.
+        let mut index = 0u32;
+        loop {
+            let user = Address::from_contract_id(&env, &index);
+            let rep_key = DataKey::Reputation(user.clone());
+            if env.storage().persistent().has(&rep_key) {
+                env.storage().persistent().extend_ttl(&rep_key, threshold, extend_to);
+
+                let count_key = DataKey::ReputationHistoryCount(user.clone());
+                if env.storage().persistent().has(&count_key) {
+                    env.storage().persistent().extend_ttl(&count_key, threshold, extend_to);
+                    let history_count: u32 = env.storage().persistent()
+                        .get(&count_key)
+                        .unwrap_or(0);
+                    for i in 0..history_count {
+                        let history_key = DataKey::ReputationHistory(user.clone(), i);
+                        if env.storage().persistent().has(&history_key) {
+                            env.storage().persistent().extend_ttl(&history_key, threshold, extend_to);
+                        }
+                    }
+                }
+            }
+            index += 1;
+            if index > 1000 {
+                break;
+            }
+        }
     }
 
     // -------------------------------------------------------------------------
     // Reputation Management
     // -------------------------------------------------------------------------
 
+    /// Applies a reputation change to a user and records it in their history.
+    ///
+    /// # Parameters
+    /// - `env`: The Soroban execution environment.
+    /// - `admin`: Administrator address; must authorize the call and match the stored admin.
+    /// - `user`: Address of the user whose reputation is updated.
+    /// - `score_change`: Signed amount to add to the user's score (result is clamped at zero).
+    /// - `reason`: Symbol describing why the update occurred.
+    /// - `course_id`: Optional course identifier associated with the update.
+    ///
+    /// # Panics
+    /// Panics if the caller is not the admin or if arithmetic overflows.
     pub fn update_reputation(
         env: Env,
         admin: Address,
@@ -160,6 +253,14 @@ impl ReputationContract {
         Self::assert_invariants(&env);
     }
 
+    /// Returns the user's current reputation score, accounting for pending decay.
+    ///
+    /// # Parameters
+    /// - `env`: The Soroban execution environment.
+    /// - `user`: Address of the user to query.
+    ///
+    /// # Returns
+    /// The user's reputation score, or `0` if no record exists.
     pub fn get_reputation(env: Env, user: Address) -> i128 {
         let record = Self::get_reputation_record(env.clone(), user);
         match record {
@@ -172,10 +273,26 @@ impl ReputationContract {
         }
     }
 
+    /// Returns the stored reputation record for a user.
+    ///
+    /// # Parameters
+    /// - `env`: The Soroban execution environment.
+    /// - `user`: Address of the user to query.
+    ///
+    /// # Returns
+    /// `Some(ReputationRecord)` if the user has a record, otherwise `None`.
     pub fn get_reputation_record(env: Env, user: Address) -> Option<ReputationRecord> {
         env.storage().persistent().get(&DataKey::Reputation(user))
     }
 
+    /// Returns the reputation level for a user.
+    ///
+    /// # Parameters
+    /// - `env`: The Soroban execution environment.
+    /// - `user`: Address of the user to query.
+    ///
+    /// # Returns
+    /// The level (`u8`) derived from the user's current reputation score.
     pub fn get_reputation_level(env: Env, user: Address) -> u8 {
         let score = Self::get_reputation(env, user);
         Self::calculate_level(score)
@@ -185,6 +302,15 @@ impl ReputationContract {
     // Decay Management
     // -------------------------------------------------------------------------
 
+    /// Applies any pending reputation decay to a user's record.
+    ///
+    /// # Parameters
+    /// - `env`: The Soroban execution environment.
+    /// - `admin`: Administrator address; must authorize the call and match the stored admin.
+    /// - `user`: Address of the user whose record is decayed.
+    ///
+    /// # Panics
+    /// Panics if the caller is not the admin or if the user has no reputation record.
     pub fn apply_decay(env: Env, admin: Address, user: Address) {
         admin.require_auth();
         let stored_admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
@@ -237,6 +363,17 @@ impl ReputationContract {
         Self::assert_invariants(&env);
     }
 
+    /// Updates the global decay configuration.
+    ///
+    /// # Parameters
+    /// - `env`: The Soroban execution environment.
+    /// - `admin`: Administrator address; must authorize the call and match the stored admin.
+    /// - `enabled`: Whether decay is applied.
+    /// - `decay_rate`: Decay amount per interval (negative value).
+    /// - `decay_interval`: Number of ledgers between decay applications.
+    ///
+    /// # Panics
+    /// Panics if the caller is not the admin.
     pub fn set_decay_config(
         env: Env,
         admin: Address,
@@ -256,6 +393,13 @@ impl ReputationContract {
         env.storage().instance().set(&DataKey::DecayConfig, &config);
     }
 
+    /// Returns the current decay configuration.
+    ///
+    /// # Parameters
+    /// - `env`: The Soroban execution environment.
+    ///
+    /// # Returns
+    /// The stored [`DecayConfig`], or a disabled default if none is set.
     pub fn get_decay_config(env: Env) -> DecayConfig {
         env.storage().instance().get(&DataKey::DecayConfig).unwrap_or(DecayConfig {
             enabled: false,
@@ -268,6 +412,14 @@ impl ReputationContract {
     // Reputation-based Rewards
     // -------------------------------------------------------------------------
 
+    /// Claims the reputation-based reward for a user.
+    ///
+    /// # Parameters
+    /// - `env`: The Soroban execution environment.
+    /// - `user`: Address of the user claiming the reward; must authorize the call.
+    ///
+    /// # Returns
+    /// Nothing; emits a `reward_claim` event with the user and reward amount.
     pub fn claim_reputation_reward(env: Env, user: Address) {
         user.require_auth();
 
@@ -287,10 +439,28 @@ impl ReputationContract {
     // Verification
     // -------------------------------------------------------------------------
 
+    /// Checks whether a user's reputation score meets a minimum threshold.
+    ///
+    /// # Parameters
+    /// - `env`: The Soroban execution environment.
+    /// - `user`: Address of the user to check.
+    /// - `min_score`: Minimum required reputation score.
+    ///
+    /// # Returns
+    /// `true` if the user's score is greater than or equal to `min_score`, otherwise `false`.
     pub fn verify_reputation_threshold(env: Env, user: Address, min_score: i128) -> bool {
         Self::get_reputation(env, user) >= min_score
     }
 
+    /// Checks whether a user's reputation level meets a minimum level.
+    ///
+    /// # Parameters
+    /// - `env`: The Soroban execution environment.
+    /// - `user`: Address of the user to check.
+    /// - `min_level`: Minimum required reputation level.
+    ///
+    /// # Returns
+    /// `true` if the user's level is greater than or equal to `min_level`, otherwise `false`.
     pub fn verify_reputation_level(env: Env, user: Address, min_level: u8) -> bool {
         Self::get_reputation_level(env, user) >= min_level
     }
@@ -299,6 +469,16 @@ impl ReputationContract {
     // History
     // -------------------------------------------------------------------------
 
+    /// Returns a page of a user's reputation history.
+    ///
+    /// # Parameters
+    /// - `env`: The Soroban execution environment.
+    /// - `user`: Address of the user to query.
+    /// - `start_index`: Index of the first history entry to return.
+    /// - `limit`: Maximum number of entries to return.
+    ///
+    /// # Returns
+    /// A vector of [`ReputationUpdate`] entries in chronological order.
     pub fn get_reputation_history(env: Env, user: Address, start_index: u32, limit: u32) -> Vec<ReputationUpdate> {
         let history_count: u32 = env.storage().persistent()
             .get(&DataKey::ReputationHistoryCount(user.clone()))
@@ -317,6 +497,13 @@ impl ReputationContract {
         history
     }
 
+    /// Returns the total reputation across all users.
+    ///
+    /// # Parameters
+    /// - `env`: The Soroban execution environment.
+    ///
+    /// # Returns
+    /// The sum of all users' reputation scores, or `0` if unset.
     pub fn get_total_reputation(env: Env) -> i128 {
         env.storage().instance().get(&DataKey::TotalReputation).unwrap_or(0)
     }

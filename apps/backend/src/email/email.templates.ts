@@ -228,10 +228,69 @@ const waitlistMessages = {
   },
 };
 
+const instructorApplicationSlaMessages = {
+  en: {
+    reminderSubject: 'Instructor application pending for over 7 days',
+    reminderTitle: 'Instructor application SLA reminder',
+    reminderBody:
+      'The following instructor application has been pending for more than 7 days and requires review:',
+    escalationSubject: 'Instructor application escalated: pending for over 14 days',
+    escalationTitle: 'Instructor application SLA escalation',
+    escalationBody:
+      'The following instructor application has been pending for more than 14 days and has been escalated for urgent review:',
+    applicantLabel: 'Applicant',
+    ageLabel: 'Days pending',
+    reviewLabel: 'Review application',
+    greeting: 'Hello',
+  },
+  es: {
+    reminderSubject: 'Solicitud de instructor pendiente desde hace más de 7 días',
+    reminderTitle: 'Recordatorio de SLA de solicitud de instructor',
+    reminderBody:
+      'La siguiente solicitud de instructor lleva más de 7 días pendiente y requiere revisión:',
+    escalationSubject: 'Solicitud de instructor escalada: pendiente desde hace más de 14 días',
+    escalationTitle: 'Escalado de SLA de solicitud de instructor',
+    escalationBody:
+      'La siguiente solicitud de instructor lleva más de 14 días pendiente y se ha escalado para revisión urgente:',
+    applicantLabel: 'Solicitante',
+    ageLabel: 'Días pendiente',
+    reviewLabel: 'Revisar solicitud',
+    greeting: 'Hola',
+  },
+  fr: {
+    reminderSubject: 'Candidature d’instructeur en attente depuis plus de 7 jours',
+    reminderTitle: 'Rappel SLA de candidature d’instructeur',
+    reminderBody:
+      'La candidature d’instructeur suivante est en attente depuis plus de 7 jours et doit être examinée :',
+    escalationSubject: 'Candidature d’instructeur escaladée : en attente depuis plus de 14 jours',
+    escalationTitle: 'Escalade SLA de candidature d’instructeur',
+    escalationBody:
+      'La candidature d’instructeur suivante est en attente depuis plus de 14 jours et a été escaladée pour un examen urgent :',
+    applicantLabel: 'Candidat',
+    ageLabel: 'Jours en attente',
+    reviewLabel: 'Examiner la candidature',
+    greeting: 'Bonjour',
+  },
+  ar: {
+    reminderSubject: 'طلب المدرّس معلّق منذ أكثر من 7 أيام',
+    reminderTitle: 'تذكير باتفاقية مستوى الخدمة لطلب المدرّس',
+    reminderBody: 'طلب المدرّس التالي معلّق منذ أكثر من 7 أيام ويحتاج إلى مراجعة:',
+    escalationSubject: 'تم تصعيد طلب المدرّس: معلّق منذ أكثر من 14 يومًا',
+    escalationTitle: 'تصعيد اتفاقية مستوى الخدمة لطلب المدرّس',
+    escalationBody:
+      'طلب المدرّس التالي معلّق منذ أكثر من 14 يومًا وتم تصعيده للمراجعة العاجلة:',
+    applicantLabel: 'المتقدّم',
+    ageLabel: 'عدد الأيام المعلّقة',
+    reviewLabel: 'مراجعة الطلب',
+    greeting: 'مرحبًا',
+  },
+};
+
 type ApplicationLocale = keyof typeof applicationMessages;
 type WaitlistLocale = keyof typeof waitlistMessages;
 type QaLocale = keyof typeof qaMessages;
 type ModerationLocale = keyof typeof moderationMessages;
+type InstructorApplicationSlaLocale = keyof typeof instructorApplicationSlaMessages;
 
 const isRtlLocale = (locale?: string) => (locale || 'en').split('-')[0].toLowerCase() === 'ar';
 
@@ -374,6 +433,34 @@ const moderationTemplate = (
   };
 };
 
+const instructorApplicationSlaTemplate = (
+  kind: 'reminder' | 'escalation',
+  data: {
+    userName: string;
+    ageDays: number;
+    reviewUrl: string;
+    locale?: string;
+  }
+) => {
+  const locale = (data.locale || 'en').split('-')[0] as InstructorApplicationSlaLocale;
+  const messages = instructorApplicationSlaMessages[locale] || instructorApplicationSlaMessages.en;
+  const title = messages[`${kind}Title`];
+  const body = messages[`${kind}Body`];
+
+  const inner = `
+      <h2>${title}</h2>
+      <p>${messages.greeting},</p>
+      <p>${body}</p>
+      <p><strong>${messages.applicantLabel}:</strong> ${escapeHtml(data.userName)}</p>
+      <p><strong>${messages.ageLabel}:</strong> ${data.ageDays}</p>
+      <a href="${escapeHtml(data.reviewUrl)}" style="background:#4F46E5;color:#fff;padding:12px 24px;border-radius:6px;text-decoration:none;display:inline-block">${messages.reviewLabel}</a>`;
+
+  return {
+    subject: messages[`${kind}Subject`],
+    html: wrapEmail(locale, inner),
+  };
+};
+
 export const emailTemplates = {
   applicationReceived: (data: { userName: string; locale?: string }) =>
     applicationTemplate('received', data),
@@ -387,6 +474,20 @@ export const emailTemplates = {
     adminNote?: string | null;
     rejectionReason?: string | null;
   }) => applicationTemplate('rejected', data),
+
+  instructorApplicationSlaReminder: (data: {
+    userName: string;
+    ageDays: number;
+    reviewUrl: string;
+    locale?: string;
+  }) => instructorApplicationSlaTemplate('reminder', data),
+
+  instructorApplicationSlaEscalation: (data: {
+    userName: string;
+    ageDays: number;
+    reviewUrl: string;
+    locale?: string;
+  }) => instructorApplicationSlaTemplate('escalation', data),
 
   newQuestion: (data: {
     userName: string;
@@ -567,6 +668,27 @@ export const emailTemplates = {
 
     return {
       subject: 'Your data export is ready',
+      html,
+      text: htmlToPlainText(html),
+    };
+  },
+
+  accountLocked: (data: { userName: string; unlockUrl: string; lockDurationMinutes?: number; locale?: string }): EmailTemplate => {
+    const duration = data.lockDurationMinutes ?? 15;
+    const html = wrapEmail(
+      data.locale,
+      `
+        <h2>🔒 Your account has been temporarily locked</h2>
+        <p>Hi ${escapeHtml(data.userName)},</p>
+        <p>We detected too many failed sign-in attempts on your account, so we locked it for your protection for ${duration} minutes.</p>
+        <p>If this was you, you can unlock your account immediately using the one-time link below. You will be asked to complete a CAPTCHA to confirm you are human.</p>
+        <a href="${escapeHtml(data.unlockUrl)}" style="background:#DC2626;color:#fff;padding:12px 24px;border-radius:6px;text-decoration:none;display:inline-block">Unlock My Account</a>
+        <p>This link can only be used once and expires in ${duration} minutes.</p>
+        <p>If you did not attempt to sign in, we recommend changing your password once your account is unlocked.</p>`
+    );
+
+    return {
+      subject: 'Your account has been temporarily locked',
       html,
       text: htmlToPlainText(html),
     };

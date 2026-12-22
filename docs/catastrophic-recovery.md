@@ -51,6 +51,67 @@ Smart contracts and on-chain state require a separate recovery approach.
 
 In environments with both on-chain and off-chain state, prioritize consistency and avoid forcing mismatched data back into the system.
 
+## Contract event replay (rehydrating DB state from on-chain events)
+
+Soroban events are the source of truth for core records: enrollments (`progress_recorded`), certificate issuances (`certificate_minted`), and reward claims (`reward_claimed`). If the PostgreSQL database is lost or corrupted, these records can be rebuilt from the chain using the replay script.
+
+### Prerequisites
+
+- A reachable PostgreSQL instance with the schema migrated (`make migrate` or the equivalent migration command).
+- Soroban RPC access for the target network (`SOROBAN_RPC_URL`).
+- Contract IDs for the Analytics, Certificate, and Token contracts (`CONTRACT_ID_ANALYTICS`, `CONTRACT_ID_CERTIFICATE`, `CONTRACT_ID_TOKEN`).
+- A start ledger (or the contract deployment ledger) to bound the event scan. The script paginates through `getEvents` until no more pages are returned.
+- The backend must be able to connect to the database (`DATABASE_URL`).
+
+### Step 1: Dry run and reconciliation report
+
+Always run the replay in read-only mode first. Dry-run mode fetches and decodes every event but does not write to the database; it prints a reconciliation report instead.
+
+```bash
+make replay-events DRY_RUN=1
+# or directly:
+npx ts-node scripts/replay-chain-events.ts --dry-run
+```
+
+The report lists, per event type:
+
+- **events found**: total events fetched from the contracts (after pagination).
+- **records to insert / update**: rows that would be created or changed in the database.
+- **discrepancies**: events that could not be decoded, events referencing unknown users, or records already present in the DB that differ from the on-chain event (for example, a different certificate hash or reward amount).
+
+Review every discrepancy before proceeding. A non-zero discrepancy count usually means a contract ID or network mismatch, a missing start ledger, or a partially restored database.
+
+### Step 2: Live replay
+
+Once the dry-run report looks correct, run the replay without `--dry-run`. Each event is upserted idempotently, so the replay can be re-run safely if it is interrupted.
+
+```bash
+make replay-events
+# or directly:
+npx ts-node scripts/replay-chain-events.ts
+```
+
+The script processes events in ledger order and upserts:
+
+- `progress_recorded` → enrollment / progress records
+- `certificate_minted` → certificate issuance records
+- `reward_claimed` → reward claim records
+
+### Step 3: Verify the restored state
+
+1. Re-run the dry run; it should now report zero records to insert and zero discrepancies.
+2. Spot-check a few known users: confirm their enrollments, certificates, and reward claims match on-chain state.
+3. Exercise the API read paths (for example, certificate lookup and reward balance endpoints) and confirm they return the expected data.
+4. Check backend logs for errors during the replay window.
+
+### Rollback
+
+The replay only upserts records derived from on-chain events; it does not delete unrelated rows. If the replay produced incorrect data:
+
+1. Stop the backend to prevent writes.
+2. Restore the pre-replay database backup (see [Database restoration](#database-restoration)).
+3. Fix the cause (contract IDs, network, start ledger) and repeat from the dry run.
+
 ## RTO and RPO definitions
 
 Understanding recovery objectives guides planning and decision-making.

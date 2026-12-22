@@ -9,9 +9,35 @@
     html { box-sizing: border-box; overflow: -moz-scrollbars-vertical; overflow-y: scroll; }
     *, *:before, *:after { box-sizing: inherit; }
     body { margin: 0; padding: 0; }
+    .integration-guide-banner {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 12px 16px;
+      background: #1b1b1b;
+      color: #ffffff;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      font-size: 14px;
+      line-height: 1.4;
+      text-align: center;
+    }
+    .integration-guide-banner a {
+      color: #61affe;
+      font-weight: 600;
+      text-decoration: underline;
+    }
+    .integration-guide-banner a:hover {
+      color: #8fc7ff;
+    }
   </style>
 </head>
 <body>
+  <div class="integration-guide-banner" role="note">
+    <span>New to the API?</span>
+    <a href="./api-integration-guide.md">Read the API Integration Guide</a>
+    <span>&mdash; authentication, error handling, webhooks, Stellar wallets, rate limiting, versioning, and quickstart examples.</span>
+  </div>
   <div id="swagger-ui"></div>
   <script src="https://unpkg.com/swagger-ui-dist@5.11.0/swagger-ui-bundle.js"></script>
   <script src="https://unpkg.com/swagger-ui-dist@5.11.0/swagger-ui-standalone-preset.js"></script>

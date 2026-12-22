@@ -1,5 +1,7 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { ScheduleModule } from '@nestjs/schedule';
+import { ConfigModule } from '@nestjs/config';
 import { InstructorApplication } from './instructor-application.entity';
 import { InstructorApplicationsService } from './instructor-applications.service';
 import { InstructorApplicationsController } from './instructor-applications.controller';
@@ -10,6 +12,8 @@ import { NotificationsModule } from '../notifications/notifications.module';
 @Module({
   imports: [
     TypeOrmModule.forFeature([InstructorApplication]),
+    ScheduleModule.forRoot(),
+    ConfigModule,
     UsersModule,
     EmailModule,
     NotificationsModule,

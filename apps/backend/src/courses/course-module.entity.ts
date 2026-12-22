@@ -35,6 +35,10 @@ export class CourseModule {
   @Column({ default: 0 })
   order: number;
 
+  // Why: nullable timestamp drives drip-content gating. A null value means the
+  // module is available immediately; a future value locks the module (and its
+  // lessons/quizzes) until that moment and is surfaced as lock metadata in the
+  // course structure response.
   @Column({ type: 'timestamp', nullable: true })
   releaseDate: Date | null;
 

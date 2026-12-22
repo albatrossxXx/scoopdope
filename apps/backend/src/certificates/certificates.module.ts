@@ -10,11 +10,13 @@ import { Progress } from '../progress/progress.entity';
 import { CourseModule } from '../courses/course-module.entity';
 import { Lesson } from '../courses/lesson.entity';
 import { StellarModule } from '../stellar/stellar.module';
+import { JobsModule } from '../jobs/jobs.module';
 
 @Module({
   imports: [
     TypeOrmModule.forFeature([Certificate, Enrollment, Progress, CourseModule, Lesson]),
     StellarModule,
+    JobsModule,
   ],
   providers: [CertificatesService, CertificatePdfService, CertificateStorageService],
   controllers: [CertificatesController],

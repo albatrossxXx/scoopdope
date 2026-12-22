@@ -1,6 +1,7 @@
 import {
   Inject,
   Injectable,
+  Logger,
   NotFoundException,
   PayloadTooLargeException,
   BadRequestException,
@@ -10,6 +11,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import { Cache } from 'cache-manager';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { CdnAsset, AssetType, ContentType } from './cdn-asset.entity';
 import * as crypto from 'crypto';
 
@@ -28,18 +30,26 @@ const VIDEO_MESSAGE_MIME_TYPES = ['video/mp4', 'video/webm'];
 
 @Injectable()
 export class CdnService {
+  private readonly logger = new Logger(CdnService.name);
   private readonly cdnDomain: string;
   private readonly cdnAccessKey: string;
   private readonly cdnSecretKey: string;
+  private readonly cdnProvider: string;
+  private readonly cdnZoneId: string;
+  private readonly cdnDistributionId: string;
 
   constructor(
     private configService: ConfigService,
     @InjectRepository(CdnAsset) private assetRepo: Repository<CdnAsset>,
     @Inject(CACHE_MANAGER) private cache: Cache,
+    private readonly eventEmitter: EventEmitter2,
   ) {
     this.cdnDomain = this.configService.get('CDN_DOMAIN', '');
     this.cdnAccessKey = this.configService.get('CDN_ACCESS_KEY', '');
     this.cdnSecretKey = this.configService.get('CDN_SECRET_KEY', '');
+    this.cdnProvider = this.configService.get('CDN_PROVIDER', '');
+    this.cdnZoneId = this.configService.get('CDN_ZONE_ID', '');
+    this.cdnDistributionId = this.configService.get('CDN_DISTRIBUTION_ID', '');
   }
 
   async uploadAsset(data: {
@@ -179,7 +189,87 @@ export class CdnService {
   async invalidateCache(assetId: string) {
     const asset = await this.assetRepo.findOne({ where: { id: assetId } });
     if (!asset) throw new NotFoundException('Asset not found');
+    await this.purge(asset.cdnUrl);
     return { success: true, assetId, cdnUrl: asset.cdnUrl };
+  }
+
+  /**
+   * Purges a specific URL/path from the configured CDN provider.
+   * Never throws: failures are logged and emitted as `cdn.purge.failed`
+   * so that callers (e.g. content updates) are never blocked or rolled back.
+   */
+  async purge(url: string): Promise<boolean> {
+    if (!url) return false;
+
+    const path = this.toPurgePath(url);
+    const provider = this.cdnProvider.toLowerCase();
+
+    try {
+      if (provider === 'cloudfront') {
+        await this.purgeCloudFront(path);
+      } else if (provider === 'cloudflare') {
+        await this.purgeCloudflare(path);
+      } else {
+        throw new Error(`Unsupported CDN provider: ${this.cdnProvider || '(unset)'}`);
+      }
+      return true;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.warn(`CDN purge failed for ${path}: ${message}`);
+      this.eventEmitter.emit('cdn.purge.failed', {
+        url,
+        path,
+        provider: this.cdnProvider,
+        error: message,
+        timestamp: new Date().toISOString(),
+      });
+      return false;
+    }
+  }
+
+  private toPurgePath(url: string): string {
+    try {
+      const parsed = new URL(url);
+      return parsed.pathname || '/';
+    } catch {
+      return url.startsWith('/') ? url : `/${url}`;
+    }
+  }
+
+  private async purgeCloudFront(path: string): Promise<void> {
+    if (!this.cdnDistributionId) {
+      throw new Error('CDN_DISTRIBUTION_ID is not configured');
+    }
+    const endpoint = `https://cloudfront.amazonaws.com/2020-05-31/distribution/${this.cdnDistributionId}/invalidation`;
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/xml',
+        Authorization: `Bearer ${this.cdnAccessKey}`,
+      },
+      body: `<InvalidationBatch><Paths><Quantity>1</Quantity><Items><Path>${path}</Path></Items></Paths><CallerReference>${Date.now()}</CallerReference></InvalidationBatch>`,
+    });
+    if (!response.ok) {
+      throw new Error(`CloudFront invalidation failed with status ${response.status}`);
+    }
+  }
+
+  private async purgeCloudflare(path: string): Promise<void> {
+    if (!this.cdnZoneId) {
+      throw new Error('CDN_ZONE_ID is not configured');
+    }
+    const endpoint = `https://api.cloudflare.com/client/v4/zones/${this.cdnZoneId}/purge_cache`;
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${this.cdnAccessKey}`,
+      },
+      body: JSON.stringify({ files: [path] }),
+    });
+    if (!response.ok) {
+      throw new Error(`Cloudflare purge_cache failed with status ${response.status}`);
+    }
   }
 
   async getAsset(assetId: string) {

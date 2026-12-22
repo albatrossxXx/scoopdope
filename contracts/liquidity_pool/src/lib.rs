@@ -2,29 +2,52 @@
 
 use soroban_sdk::{contract, contractimpl, contracttype, token, Address, Env};
 
+const ADMIN_KEY: &str = "admin";
+
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PoolState {
+    /// Address of the first token in the pair.
     pub token_a: Address,
+    /// Address of the second token in the pair.
     pub token_b: Address,
+    /// Amount of `token_a` currently held by the pool.
     pub reserve_a: i128,
+    /// Amount of `token_b` currently held by the pool.
     pub reserve_b: i128,
+    /// Total number of liquidity shares outstanding.
     pub total_shares: i128,
 }
 
+/// A provider's share of the pool and the underlying amounts it represents.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LiquidityPosition {
+    /// Number of liquidity shares owned by the provider.
     pub shares: i128,
+    /// Amount of `token_a` the shares are currently worth.
     pub amount_a: i128,
+    /// Amount of `token_b` the shares are currently worth.
     pub amount_b: i128,
 }
 
+/// Constant-product automated market maker pool for a two-token pair.
 #[contract]
 pub struct LiquidityPool;
 
 #[contractimpl]
 impl LiquidityPool {
+    /// Initializes the pool with the given token pair.
+    ///
+    /// # Parameters
+    /// - `token_a`: Address of the first token in the pair.
+    /// - `token_b`: Address of the second token in the pair.
+    ///
+    /// # Panics
+    /// Panics if the pool has already been initialized.
+    ///
+    /// # Returns
+    /// Nothing; the pool is stored with zero reserves and zero shares.
     pub fn initialize(env: Env, token_a: Address, token_b: Address) {
         if env.storage().instance().has(&"pool") {
             panic!("already initialized");
@@ -37,12 +60,68 @@ impl LiquidityPool {
             total_shares: 0,
         };
         env.storage().instance().set(&"pool", &state);
+        env.storage()
+            .instance()
+            .set(&ADMIN_KEY, &env.current_contract_address());
     }
 
+    pub fn extend_ttl(env: Env, threshold: u32, extend_to: u32) {
+        let admin: Address = env
+            .storage()
+            .instance()
+            .get(&ADMIN_KEY)
+            .expect("not initialized");
+        admin.require_auth();
+        if extend_to < threshold {
+            panic!("extend_to must be >= threshold");
+        }
+        env.storage().instance().extend_ttl(threshold, extend_to);
+    }
+
+    pub fn extend_position_ttl(
+        env: Env,
+        provider: Address,
+        threshold: u32,
+        extend_to: u32,
+    ) {
+        let admin: Address = env
+            .storage()
+            .instance()
+            .get(&ADMIN_KEY)
+            .expect("not initialized");
+        admin.require_auth();
+        if extend_to < threshold {
+            panic!("extend_to must be >= threshold");
+        }
+        if env.storage().persistent().has(&provider) {
+            env.storage()
+                .persistent()
+                .extend_ttl(&provider, threshold, extend_to);
+        }
+    }
+
+    /// Returns the current state of the pool.
+    ///
+    /// # Parameters
+    /// - `env`: The contract environment.
+    ///
+    /// # Panics
+    /// Panics if the pool has not been initialized.
+    ///
+    /// # Returns
+    /// The [`PoolState`] containing token addresses, reserves and total shares.
     pub fn get_pool(env: Env) -> PoolState {
         env.storage().instance().get(&"pool").expect("not initialized")
     }
 
+    /// Returns the liquidity position of a provider.
+    ///
+    /// # Parameters
+    /// - `provider`: Address of the liquidity provider.
+    ///
+    /// # Returns
+    /// A [`LiquidityPosition`] with the provider's shares and the underlying
+    /// amounts of `token_a` and `token_b` those shares are worth.
     pub fn get_position(env: Env, provider: Address) -> LiquidityPosition {
         let shares: i128 = env
             .storage()
@@ -58,6 +137,18 @@ impl LiquidityPool {
         }
     }
 
+    /// Deposits liquidity into the pool and mints shares to the provider.
+    ///
+    /// # Parameters
+    /// - `provider`: Address of the liquidity provider; must authorize the call.
+    /// - `amount_a`: Amount of `token_a` to deposit; must be positive.
+    /// - `amount_b`: Amount of `token_b` to deposit; must be positive.
+    ///
+    /// # Panics
+    /// Panics if either amount is not positive or if no shares would be minted.
+    ///
+    /// # Returns
+    /// The number of liquidity shares minted to the provider.
     pub fn add_liquidity(
         env: Env,
         provider: Address,
@@ -114,6 +205,18 @@ impl LiquidityPool {
         shares
     }
 
+    /// Burns the provider's shares and withdraws the proportional reserves.
+    ///
+    /// # Parameters
+    /// - `provider`: Address of the liquidity provider; must authorize the call.
+    /// - `shares`: Number of shares to burn; must be positive and owned by `provider`.
+    ///
+    /// # Panics
+    /// Panics if `shares` is not positive or exceeds the provider's balance.
+    ///
+    /// # Returns
+    /// A tuple `(amount_a, amount_b)` of the token amounts transferred back to
+    /// the provider.
     pub fn remove_liquidity(env: Env, provider: Address, shares: i128) -> (i128, i128) {
         provider.require_auth();
         if shares <= 0 {
@@ -154,6 +257,18 @@ impl LiquidityPool {
         (amount_a, amount_b)
     }
 
+    /// Swaps one token for the other using the constant-product formula.
+    ///
+    /// # Parameters
+    /// - `trader`: Address of the trader; must authorize the call.
+    /// - `amount_in`: Amount of the input token to sell; must be positive.
+    /// - `a_to_b`: `true` to swap `token_a` for `token_b`, `false` for the reverse.
+    ///
+    /// # Panics
+    /// Panics if `amount_in` is not positive or the computed output is invalid.
+    ///
+    /// # Returns
+    /// The amount of the output token sent to the trader.
     pub fn swap(env: Env, trader: Address, amount_in: i128, a_to_b: bool) -> i128 {
         trader.require_auth();
         if amount_in <= 0 {
@@ -205,6 +320,18 @@ impl LiquidityPool {
         amount_out
     }
 
+    /// Computes the output amount for a swap, including the 0.3% fee.
+    ///
+    /// # Parameters
+    /// - `amount_in`: Amount of the input token being sold.
+    /// - `reserve_in`: Reserve of the input token in the pool.
+    /// - `reserve_out`: Reserve of the output token in the pool.
+    ///
+    /// # Panics
+    /// Panics if any argument is not positive.
+    ///
+    /// # Returns
+    /// The amount of the output token the trader would receive.
     pub fn get_amount_out(amount_in: i128, reserve_in: i128, reserve_out: i128) -> i128 {
         if amount_in <= 0 || reserve_in <= 0 || reserve_out <= 0 {
             panic!("invalid reserves");

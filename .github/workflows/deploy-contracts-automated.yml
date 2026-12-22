@@ -63,6 +63,24 @@ jobs:
       - name: Build all contracts
         run: ./scripts/build.sh
 
+      - name: Validate contract ABIs against WASM exports
+        env:
+          CHANGED_CONTRACTS: ${{ needs.detect-changed.outputs.contracts }}
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --ignore-scripts
+          else
+            npm install --no-audit --no-fund --ignore-scripts
+          fi
+
+          if [ -z "$CHANGED_CONTRACTS" ] || [ "$CHANGED_CONTRACTS" = "[]" ]; then
+            echo "No changed contracts detected; skipping ABI validation"
+            exit 0
+          fi
+
+          echo "Validating ABIs for changed contracts: $CHANGED_CONTRACTS"
+          node scripts/validate-abis.js --contracts "$CHANGED_CONTRACTS"
+
       - name: Set build matrix
         id: matrix
         run: |

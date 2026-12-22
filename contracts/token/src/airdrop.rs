@@ -1,4 +1,4 @@
-use soroban_sdk::{contracttype, Address, Env, Symbol, Vec, symbol_short};
+use soroban_sdk::{contracttype, Address, BytesN, Env, Vec, symbol_short};
 
 #[contracttype]
 #[derive(Clone)]
@@ -23,6 +23,70 @@ pub enum DataKey {
     AirdropCampaign(u32),
     AirdropClaimed(u32, Address),
     AirdropCampaignCount,
+    AirdropRoot,
+    Claimed(Address),
+}
+
+/// Store the Merkle root for the airdrop. Only the admin may call this.
+pub fn set_airdrop_root(env: &Env, admin: &Address, root: BytesN<32>) {
+    admin.require_auth();
+    env.storage().instance().set(&DataKey::AirdropRoot, &root);
+
+    env.events().publish(
+        (symbol_short!("airdrop"), symbol_short!("root")),
+        root.clone(),
+    );
+}
+
+/// Return the currently stored Merkle root, if any.
+pub fn get_airdrop_root(env: &Env) -> Option<BytesN<32>> {
+    env.storage().instance().get(&DataKey::AirdropRoot)
+}
+
+/// Claim an airdrop allocation by submitting a Merkle proof.
+///
+/// The leaf is `Hash(recipient || amount)`. The proof is verified against the
+/// stored Merkle root, the claimant is marked as claimed, and `amount` tokens
+/// are minted to the claimant.
+pub fn claim_airdrop(
+    env: &Env,
+    claimant: &Address,
+    amount: i128,
+    proof: Vec<BytesN<32>>,
+) -> bool {
+    claimant.require_auth();
+    assert!(amount > 0, "Amount must be positive");
+
+    let root: BytesN<32> = env
+        .storage()
+        .instance()
+        .get(&DataKey::AirdropRoot)
+        .expect("Airdrop root not set");
+
+    let claim_key = DataKey::Claimed(claimant.clone());
+    assert!(
+        !env.storage().instance().has(&claim_key),
+        "Already claimed"
+    );
+
+    // Verify merkle proof
+    let leaf = compute_leaf(env, claimant, amount);
+    assert!(
+        verify_merkle_proof(env, &leaf, &root, &proof),
+        "Invalid merkle proof"
+    );
+
+    env.storage().instance().set(&claim_key, &true);
+
+    // Mint the claimed amount to the claimant.
+    crate::mint(env, claimant, amount);
+
+    env.events().publish(
+        (symbol_short!("airdrop"), symbol_short!("claimed")),
+        (claimant.clone(), amount),
+    );
+
+    true
 }
 
 pub fn create_airdrop(
@@ -62,7 +126,7 @@ pub fn create_airdrop(
     campaign_id
 }
 
-pub fn claim_airdrop(
+pub fn claim_airdrop_campaign(
     env: &Env,
     campaign_id: u32,
     recipient: &Address,
@@ -91,9 +155,9 @@ pub fn claim_airdrop(
     );
 
     // Verify merkle proof
-    let leaf = compute_leaf(recipient, amount);
+    let leaf = compute_leaf(env, recipient, amount);
     assert!(
-        verify_merkle_proof(&leaf, &campaign.merkle_root, &proof),
+        verify_merkle_proof(env, &leaf, &campaign.merkle_root, &proof),
         "Invalid merkle proof"
     );
 
@@ -159,8 +223,15 @@ pub fn has_claimed(env: &Env, campaign_id: u32, recipient: &Address) -> bool {
         .has(&DataKey::AirdropClaimed(campaign_id, recipient.clone()))
 }
 
+/// Whether `claimant` has already claimed from the global airdrop.
+pub fn has_claimed_global(env: &Env, claimant: &Address) -> bool {
+    env.storage()
+        .instance()
+        .has(&DataKey::Claimed(claimant.clone()))
+}
+
 // Merkle tree helpers
-fn compute_leaf(recipient: &Address, amount: i128) -> [u8; 32] {
+fn compute_leaf(env: &Env, recipient: &Address, amount: i128) -> [u8; 32] {
     let mut leaf = [0u8; 32];
     let recipient_bytes = recipient.to_xdr_bytes();
     let amount_bytes = amount.to_le_bytes();
@@ -171,28 +242,32 @@ fn compute_leaf(recipient: &Address, amount: i128) -> [u8; 32] {
     for (i, &byte) in amount_bytes.iter().enumerate() {
         leaf[16 + i] = byte;
     }
+    let _ = env;
     leaf
 }
 
-fn verify_merkle_proof(leaf: &[u8; 32], root: &[u8; 32], proof: &Vec<[u8; 32]>) -> bool {
+fn verify_merkle_proof(
+    env: &Env,
+    leaf: &[u8; 32],
+    root: &[u8; 32],
+    proof: &Vec<BytesN<32>>,
+) -> bool {
     let mut current = *leaf;
 
-    for &sibling in proof.iter() {
-        current = hash_pair(&current, &sibling);
+    for sibling in proof.iter() {
+        let sibling_bytes: [u8; 32] = sibling.into();
+        current = hash_pair(env, &current, &sibling_bytes);
     }
 
     current == *root
 }
 
-fn hash_pair(a: &[u8; 32], b: &[u8; 32]) -> [u8; 32] {
+fn hash_pair(env: &Env, a: &[u8; 32], b: &[u8; 32]) -> [u8; 32] {
     let mut combined = [0u8; 64];
     combined[..32].copy_from_slice(a);
     combined[32..].copy_from_slice(b);
 
-    // Simple hash: XOR all bytes (not cryptographically secure, for demo)
-    let mut result = [0u8; 32];
-    for i in 0..32 {
-        result[i] = combined[i] ^ combined[i + 32];
-    }
-    result
+    // Cryptographically secure hash of the concatenated pair.
+    let digest = env.crypto().sha256(&BytesN::from_array(env, &combined));
+    digest.into()
 }

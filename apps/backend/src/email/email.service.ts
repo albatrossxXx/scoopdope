@@ -12,6 +12,8 @@ import { emailTemplates } from './email.templates';
 
 const MAX_ATTEMPTS = 3;
 const RETRY_DELAYS = [60, 300, 900]; // seconds
+const DEFAULT_LOCALE = 'en';
+const SUPPORTED_LOCALES = ['en', 'es'];
 
 @Injectable()
 export class EmailService implements OnModuleInit, OnModuleDestroy {
@@ -87,8 +89,41 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     return prefs;
   }
 
+  /**
+   * Returns the user's preferred locale (from the users table via the
+   * preference record or the supplied locale), normalized to a supported
+   * template locale with English fallback.
+   */
+  async getPreferredLocale(userId: string, locale?: string | null): Promise<string> {
+    return this.resolveUserLocale(userId, locale);
+  }
+
   private unsubscribeUrl(token: string) {
     return `${this.config.get('frontend.url')}/email/unsubscribe?token=${token}`;
+  }
+
+  /**
+   * Normalizes a locale to a supported template locale, falling back to English.
+   */
+  private resolveLocale(locale?: string | null): string {
+    if (!locale) return DEFAULT_LOCALE;
+    const base = locale.toLowerCase().split(/[-_]/)[0];
+    return SUPPORTED_LOCALES.includes(base) ? base : DEFAULT_LOCALE;
+  }
+
+  /**
+   * Resolves the locale for a user: explicit payload locale wins, otherwise
+   * the user's stored preferred_locale, otherwise English.
+   */
+  private async resolveUserLocale(userId: string, locale?: string | null): Promise<string> {
+    if (locale) return this.resolveLocale(locale);
+    try {
+      const prefs = await this.getOrCreatePrefs(userId);
+      const preferred = (prefs as EmailPreference & { preferredLocale?: string | null }).preferredLocale;
+      return this.resolveLocale(preferred);
+    } catch {
+      return DEFAULT_LOCALE;
+    }
   }
 
   async enqueue(to: string, subject: string, html: string): Promise<void> {
@@ -105,7 +140,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
   }): Promise<void> {
     const template = emailTemplates.applicationReceived({
       ...data,
-      locale: data.locale ?? 'en',
+      locale: this.resolveLocale(data.locale),
     });
     await this.enqueue(data.userEmail, template.subject, template.html);
   }
@@ -117,7 +152,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
   }): Promise<void> {
     const template = emailTemplates.applicationApproved({
       ...data,
-      locale: data.locale ?? 'en',
+      locale: this.resolveLocale(data.locale),
     });
     await this.enqueue(data.userEmail, template.subject, template.html);
   }
@@ -133,7 +168,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
       userEmail: data.userEmail,
       userName: data.userName,
       reason: data.reason ?? data.adminNote ?? null,
-      locale: data.locale ?? 'en',
+      locale: this.resolveLocale(data.locale),
     });
     await this.enqueue(data.userEmail, template.subject, template.html);
   }
@@ -144,8 +179,57 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     position: number;
     locale?: string;
   }): Promise<void> {
-    const template = emailTemplates.waitlistConfirmation(data);
+    const template = emailTemplates.waitlistConfirmation({
+      ...data,
+      locale: this.resolveLocale(data.locale),
+    });
     await this.enqueue(data.userEmail, template.subject, template.html);
+  }
+
+  async sendInstructorApplicationSlaReminder(
+    adminEmail: string,
+    applicationSummary: {
+      applicationId: string;
+      applicantName: string;
+      applicantEmail: string;
+      ageDays: number;
+      submittedAt: Date;
+    },
+    locale = 'en',
+  ): Promise<void> {
+    const template = emailTemplates.instructorApplicationSlaReminder({
+      applicationId: applicationSummary.applicationId,
+      applicantName: applicationSummary.applicantName,
+      applicantEmail: applicationSummary.applicantEmail,
+      ageDays: applicationSummary.ageDays,
+      submittedAt: applicationSummary.submittedAt,
+      reviewUrl: `${this.config.get('frontend.url')}/admin/instructor-applications/${applicationSummary.applicationId}`,
+      locale,
+    });
+    await this.enqueue(adminEmail, template.subject, template.html);
+  }
+
+  async sendInstructorApplicationSlaEscalation(
+    seniorAdminEmail: string,
+    applicationSummary: {
+      applicationId: string;
+      applicantName: string;
+      applicantEmail: string;
+      ageDays: number;
+      submittedAt: Date;
+    },
+    locale = 'en',
+  ): Promise<void> {
+    const template = emailTemplates.instructorApplicationSlaEscalation({
+      applicationId: applicationSummary.applicationId,
+      applicantName: applicationSummary.applicantName,
+      applicantEmail: applicationSummary.applicantEmail,
+      ageDays: applicationSummary.ageDays,
+      submittedAt: applicationSummary.submittedAt,
+      reviewUrl: `${this.config.get('frontend.url')}/admin/instructor-applications/${applicationSummary.applicationId}`,
+      locale,
+    });
+    await this.enqueue(seniorAdminEmail, template.subject, template.html);
   }
 
   private async notifyPg() {
@@ -212,11 +296,12 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     const verificationUrl = `${this.config.get('frontend.url')}/auth/verify?token=${payload.verificationToken}`;
     const logoUrl = this.config.get<string>('email.logoUrl');
     
+    const locale = await this.resolveUserLocale(payload.userId, payload.locale);
     const tpl = emailTemplates.welcome({
       userName: payload.userName,
       verificationUrl,
       logo: logoUrl,
-      locale: payload.locale ?? 'en',
+      locale,
     });
     
     await this.enqueue(payload.userEmail, tpl.subject, tpl.html);
@@ -228,19 +313,66 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     const logoUrl = this.config.get<string>('email.logoUrl');
     const expiresIn = payload.expiresIn || '1 hour';
     
+    const locale = await this.resolveUserLocale(payload.userId, payload.locale);
     const tpl = emailTemplates.passwordReset({
       userName: payload.userName,
       resetUrl,
       expiresIn,
       logo: logoUrl,
-      locale: payload.locale ?? 'en',
+      locale,
     });
     
     await this.enqueue(payload.userEmail, tpl.subject, tpl.html);
   }
 
+  @OnEvent('account.locked')
+  async onAccountLocked(payload: {
+    userId: string;
+    userEmail: string;
+    userName: string;
+    unlockToken: string;
+    lockedUntil?: string;
+    locale?: string;
+  }) {
+    const unlockUrl = `${this.config.get('frontend.url')}/auth/unlock-account?token=${payload.unlockToken}`;
+    const logoUrl = this.config.get<string>('email.logoUrl');
+
+    const tpl = emailTemplates.accountLocked({
+      userName: payload.userName,
+      unlockUrl,
+      lockedUntil: payload.lockedUntil,
+      logo: logoUrl,
+      locale: payload.locale ?? 'en',
+    });
+
+    await this.enqueue(payload.userEmail, tpl.subject, tpl.html);
+  }
+
   @OnEvent('enrollment.created')
   async onEnrollment(payload: { userId: string; courseId: string; userEmail: string; userName: string; courseTitle: string; locale?: string }) {
+    const prefs = await this.getOrCreatePrefs(payload.userId);
+    if (prefs.unsubscribedAll || !prefs.enrollment) return;
+
+    const locale = await this.resolveUserLocale(payload.userId, payload.locale);
+    const tpl = emailTemplates.enrollment({
+      userName: payload.userName,
+      courseTitle: payload.courseTitle,
+      courseUrl: `${this.config.get('frontend.url')}/courses/${payload.courseId}`,
+      unsubscribeUrl: this.unsubscribeUrl(prefs.unsubscribeToken),
+      locale,
+    });
+    await this.enqueue(payload.userEmail, tpl.subject, tpl.html);
+  }
+
+  @OnEvent('waitlist.enrolled')
+  async onWaitlistEnrolled(payload: {
+    userId: string;
+    courseId: string;
+    userEmail: string;
+    userName: string;
+    courseTitle: string;
+    locale?: string;
+  }) {
     const prefs = await this.getOrCreatePrefs(payload.userId);
     if (prefs.unsubscribedAll || !prefs.enrollment) return;
 
@@ -259,12 +391,13 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     const prefs = await this.getOrCreatePrefs(payload.userId);
     if (prefs.unsubscribedAll || !prefs.completion) return;
 
+    const locale = await this.resolveUserLocale(payload.userId, payload.locale);
     const tpl = emailTemplates.completion({
       userName: payload.userName,
       courseTitle: payload.courseTitle,
       credentialUrl: `${this.config.get('frontend.url')}/credentials`,
       unsubscribeUrl: this.unsubscribeUrl(prefs.unsubscribeToken),
-      locale: payload.locale ?? 'en',
+      locale,
     });
     await this.enqueue(payload.userEmail, tpl.subject, tpl.html);
   }
@@ -274,12 +407,13 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     const prefs = await this.getOrCreatePrefs(payload.userId);
     if (prefs.unsubscribedAll || !prefs.credentialIssued) return;
 
+    const locale = await this.resolveUserLocale(payload.userId, payload.locale);
     const tpl = emailTemplates.credentialIssued({
       userName: payload.userName,
       courseTitle: payload.courseTitle,
       txHash: payload.txHash,
       unsubscribeUrl: this.unsubscribeUrl(prefs.unsubscribeToken),
-      locale: payload.locale ?? 'en',
+      locale,
     });
     await this.enqueue(payload.userEmail, tpl.subject, tpl.html);
   }
@@ -290,28 +424,31 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     if (prefs.unsubscribedAll || !prefs.credentialIssued) return;
 
     const logoUrl = this.config.get<string>('email.logoUrl');
+    const locale = await this.resolveUserLocale(payload.userId, payload.locale);
     const tpl = emailTemplates.certificateIssued({
       userName: payload.userName,
       courseTitle: payload.courseTitle,
       certificateUrl: `${this.config.get('frontend.url')}/certificates/${payload.certificateId}`,
       txHash: payload.txHash,
       logo: logoUrl,
-      locale: payload.locale ?? 'en',
+      locale,
     });
     await this.enqueue(payload.userEmail, tpl.subject, tpl.html);
   }
 
   @OnEvent('reward.earned')
-  async onRewardEarned(payload: { userId: string; userEmail: string; userName: string; amount: number; courseTitle: string; txHash: string }) {
+  async onRewardEarned(payload: { userId: string; userEmail: string; userName: string; amount: number; courseTitle: string; txHash: string; locale?: string }) {
     const prefs = await this.getOrCreatePrefs(payload.userId);
     if (prefs.unsubscribedAll || !prefs.rewardEarned) return;
 
+    const locale = await this.resolveUserLocale(payload.userId, payload.locale);
     const tpl = emailTemplates.rewardEarned({
       userName: payload.userName,
       amount: payload.amount,
       courseTitle: payload.courseTitle,
       txHash: payload.txHash,
       unsubscribeUrl: this.unsubscribeUrl(prefs.unsubscribeToken),
+      locale,
     });
     await this.enqueue(payload.userEmail, tpl.subject, tpl.html);
   }
@@ -321,13 +458,14 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     const prefs = await this.getOrCreatePrefs(payload.userId);
     if (prefs.unsubscribedAll || !prefs.enrollment) return;
 
+    const locale = await this.resolveUserLocale(payload.userId, payload.locale);
     const tpl = emailTemplates.moduleUnlocked({
       userName: payload.userName,
       courseTitle: payload.courseTitle,
       moduleTitle: payload.moduleTitle,
       courseUrl: `${this.config.get('frontend.url')}/courses/${payload.courseId}`,
       unsubscribeUrl: this.unsubscribeUrl(prefs.unsubscribeToken),
-      locale: payload.locale ?? 'en',
+      locale,
     });
     await this.enqueue(payload.userEmail, tpl.subject, tpl.html);
   }
@@ -351,6 +489,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     const prefs = await this.getOrCreatePrefs(payload.instructorId);
     if (prefs.unsubscribedAll || !prefs.qa) return;
 
+    const locale = await this.resolveUserLocale(payload.instructorId, payload.locale);
     const tpl = emailTemplates.questionPosted({
       instructorName: payload.instructorName,
       learnerName: payload.learnerName,
@@ -359,7 +498,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
       questionBody: payload.questionBody,
       questionUrl: `${this.config.get('frontend.url')}/courses/${payload.courseId}/lessons/${payload.lessonId}#question-${payload.questionId}`,
       unsubscribeUrl: this.unsubscribeUrl(prefs.unsubscribeToken),
-      locale: payload.locale ?? 'en',
+      locale,
     });
     await this.enqueue(payload.instructorEmail, tpl.subject, tpl.html);
   }
@@ -382,6 +521,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     const prefs = await this.getOrCreatePrefs(payload.authorId);
     if (prefs.unsubscribedAll || !prefs.qa) return;
 
+    const locale = await this.resolveUserLocale(payload.authorId, payload.locale);
     const tpl = emailTemplates.questionAnswered({
       authorName: payload.authorName,
       answererName: payload.answererName,
@@ -391,7 +531,7 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
       answerBody: payload.answerBody,
       questionUrl: `${this.config.get('frontend.url')}/courses/${payload.courseId}/lessons/${payload.lessonId}#question-${payload.questionId}`,
       unsubscribeUrl: this.unsubscribeUrl(prefs.unsubscribeToken),
-      locale: payload.locale ?? 'en',
+      locale,
     });
     await this.enqueue(payload.authorEmail, tpl.subject, tpl.html);
   }
@@ -411,13 +551,14 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     const prefs = await this.getOrCreatePrefs(payload.adminId);
     if (prefs.unsubscribedAll || !prefs.moderation) return;
 
+    const locale = await this.resolveUserLocale(payload.adminId, payload.locale);
     const tpl = emailTemplates.courseSubmittedForReview({
       adminName: payload.adminName,
       instructorName: payload.instructorName,
       courseTitle: payload.courseTitle,
       reviewUrl: `${this.config.get('frontend.url')}/admin/courses/${payload.courseId}/review`,
       unsubscribeUrl: this.unsubscribeUrl(prefs.unsubscribeToken),
-      locale: payload.locale ?? 'en',
+      locale,
     });
     await this.enqueue(payload.adminEmail, tpl.subject, tpl.html);
   }
@@ -434,12 +575,13 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     const prefs = await this.getOrCreatePrefs(payload.instructorId);
     if (prefs.unsubscribedAll || !prefs.moderation) return;
 
+    const locale = await this.resolveUserLocale(payload.instructorId, payload.locale);
     const tpl = emailTemplates.courseApproved({
       instructorName: payload.instructorName,
       courseTitle: payload.courseTitle,
       courseUrl: `${this.config.get('frontend.url')}/courses/${payload.courseId}`,
       unsubscribeUrl: this.unsubscribeUrl(prefs.unsubscribeToken),
-      locale: payload.locale ?? 'en',
+      locale,
     });
     await this.enqueue(payload.instructorEmail, tpl.subject, tpl.html);
   }
@@ -457,13 +599,14 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     const prefs = await this.getOrCreatePrefs(payload.instructorId);
     if (prefs.unsubscribedAll || !prefs.moderation) return;
 
+    const locale = await this.resolveUserLocale(payload.instructorId, payload.locale);
     const tpl = emailTemplates.courseRejected({
       instructorName: payload.instructorName,
       courseTitle: payload.courseTitle,
       rejectionNotes: payload.rejectionNotes ?? null,
       editUrl: `${this.config.get('frontend.url')}/instructor/courses/${payload.courseId}/edit`,
       unsubscribeUrl: this.unsubscribeUrl(prefs.unsubscribeToken),
-      locale: payload.locale ?? 'en',
+      locale,
     });
     await this.enqueue(payload.instructorEmail, tpl.subject, tpl.html);
   }
@@ -487,3 +630,9 @@ export class EmailService implements OnModuleInit, OnModuleDestroy {
     await this.prefRepo.save(prefs);
   }
 }
+
+// Exported for unit testing of locale resolution behaviour.
+export const __testing = {
+  DEFAULT_LOCALE,
+  SUPPORTED_LOCALES,
+};

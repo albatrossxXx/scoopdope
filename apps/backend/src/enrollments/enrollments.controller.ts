@@ -289,6 +289,34 @@ export class EnrollmentsController {
     return this.batchQueueService.getStatus(jobId, req.user.id, req.user.role === 'admin');
   }
 
+  @Get('progress')
+  @ApiOperation({
+    summary: 'Get the current user\'s course progress (pre-computed progress_pct)',
+  })
+  @ApiResponse({ status: 400, description: 'Bad request' })
+  @ApiResponse({ status: 401, description: 'Unauthorized' })
+  @ApiResponse({ status: 404, description: 'Enrollment not found' })
+  @ApiResponse({ status: 429, description: 'Too many requests' })
+  @ApiResponse({ status: 500, description: 'Internal server error' })
+  @ApiResponse({
+    status: 200,
+    description: 'Course progress read directly from enrollments.progress_pct',
+    schema: {
+      example: {
+        courseId: 'uuid',
+        progressPct: 42,
+      },
+    },
+  })
+  async getProgress(
+    @Request() req: { user: { id: string } },
+    @Query('courseId') courseId?: string,
+  ) {
+    // Reads enrollments.progress_pct directly: no join, no COUNT aggregation.
+    const progress = await this.enrollmentsService.getProgress(req.user.id, courseId);
+    return progress;
+  }
+
   @Post('courses/:id/enroll/upgrade-version')
   @ApiOperation({ summary: 'Upgrade enrollment to the latest course version' })
   @ApiResponse({ status: 400, description: 'Bad request' })

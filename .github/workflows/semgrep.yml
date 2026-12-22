@@ -1,0 +1,217 @@
+name: Semgrep Security Review
+
+on:
+  pull_request:
+    branches:
+      - main
+      - develop
+
+permissions:
+  contents: read
+  pull-requests: write
+  security-events: write
+
+concurrency:
+  group: semgrep-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  semgrep:
+    name: Semgrep Security Review
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run Semgrep (OWASP, Node, TypeScript)
+        uses: returntocorp/semgrep-action@v1
+        with:
+          config: >-
+            p/owasp-top-ten
+            p/nodejs
+            p/typescript
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SEMGREP_APP_TOKEN: ${{ secrets.SEMGREP_APP_TOKEN }}
+
+      - name: Run Semgrep with SARIF output
+        id: semgrep_sarif
+        continue-on-error: true
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src returntocorp/semgrep:latest \
+            semgrep scan \
+            --config p/owasp-top-ten \
+            --config p/nodejs \
+            --config p/typescript \
+            --sarif --output semgrep-results.sarif \
+            --severity ERROR \
+            --severity WARNING
+        env:
+          SEMGREP_SEND_METRICS: "off"
+
+      - name: Upload Semgrep SARIF results
+        if: always() && hashFiles('semgrep-results.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: semgrep-results.sarif
+          category: semgrep
+
+      - name: Post findings as PR review comments
+        if: always() && github.event_name == 'pull_request' && hashFiles('semgrep-results.sarif') != ''
+        uses: actions/github-script@v7
+        env:
+          SEMGREP_SARIF_FILE: semgrep-results.sarif
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const fs = require('fs');
+            const sarifPath = process.env.SEMGREP_SARIF_FILE;
+            if (!fs.existsSync(sarifPath)) {
+              core.info('No SARIF file found; skipping review comment.');
+              return;
+            }
+
+            const sarif = JSON.parse(fs.readFileSync(sarifPath, 'utf8'));
+            const runs = sarif.runs || [];
+            const findings = [];
+
+            for (const run of runs) {
+              const rules = new Map();
+              for (const rule of (run.tool?.driver?.rules || [])) {
+                rules.set(rule.id, rule);
+              }
+              for (const result of (run.results || [])) {
+                const rule = rules.get(result.ruleId) || {};
+                const level = (result.level || rule.defaultConfiguration?.level || 'warning').toLowerCase();
+                const severity =
+                  level === 'error' ? 'HIGH' :
+                  level === 'warning' ? 'MEDIUM' :
+                  'LOW';
+                const loc = result.locations?.[0]?.physicalLocation || {};
+                const file = loc.artifactLocation?.uri || 'unknown';
+                const line = loc.region?.startLine || 0;
+                findings.push({
+                  severity,
+                  ruleId: result.ruleId || 'unknown',
+                  message: result.message?.text || rule.shortDescription?.text || 'Security finding',
+                  file,
+                  line,
+                });
+              }
+            }
+
+            const order = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3 };
+            findings.sort((a, b) => (order[a.severity] ?? 9) - (order[b.severity] ?? 9));
+
+            const counts = findings.reduce((acc, f) => {
+              acc[f.severity] = (acc[f.severity] || 0) + 1;
+              return acc;
+            }, {});
+
+            const blocking = findings.filter(f => f.severity === 'HIGH' || f.severity === 'CRITICAL');
+
+            const lines = [];
+            lines.push('## 🔒 Semgrep Security Review');
+            lines.push('');
+            if (findings.length === 0) {
+              lines.push('✅ No security findings detected.');
+            } else {
+              lines.push(`Found **${findings.length}** finding(s): ` +
+                `CRITICAL: ${counts.CRITICAL || 0}, HIGH: ${counts.HIGH || 0}, ` +
+                `MEDIUM: ${counts.MEDIUM || 0}, LOW: ${counts.LOW || 0}`);
+              lines.push('');
+              for (const sev of ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW']) {
+                const group = findings.filter(f => f.severity === sev);
+                if (group.length === 0) continue;
+                lines.push(`### ${sev} (${group.length})`);
+                for (const f of group) {
+                  lines.push(`- \`${f.ruleId}\` — ${f.message} (\`${f.file}:${f.line}\`)`);
+                }
+                lines.push('');
+              }
+            }
+            if (blocking.length > 0) {
+              lines.push(`> ⛔ **Merge blocked:** ${blocking.length} HIGH/CRITICAL finding(s) must be resolved.`);
+            }
+
+            const body = lines.join('\n');
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+            const marker = '## 🔒 Semgrep Security Review';
+            const existing = comments.find(c => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body,
+              });
+            }
+
+      - name: Enforce severity gate (block HIGH/CRITICAL)
+        if: always() && hashFiles('semgrep-results.sarif') != ''
+        run: |
+          node - <<'EOF'
+          const fs = require('fs');
+          const sarif = JSON.parse(fs.readFileSync('semgrep-results.sarif', 'utf8'));
+          let blocking = 0;
+          for (const run of (sarif.runs || [])) {
+            const rules = new Map();
+            for (const rule of (run.tool?.driver?.rules || [])) rules.set(rule.id, rule);
+            for (const result of (run.results || [])) {
+              const rule = rules.get(result.ruleId) || {};
+              const level = (result.level || rule.defaultConfiguration?.level || 'warning').toLowerCase();
+              if (level === 'error') blocking++;
+            }
+          }
+          if (blocking > 0) {
+            console.error(`::error::Semgrep found ${blocking} HIGH/CRITICAL severity finding(s). Merge is blocked.`);
+            process.exit(1);
+          }
+          console.log('No HIGH/CRITICAL Semgrep findings. Gate passed.');
+          EOF
+
+  eslint-security:
+    name: ESLint Security (backend)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: npm ci
+
+      - name: Run backend lint (eslint-plugin-security)
+        working-directory: backend
+        run: npm run lint
+        env:
+          CI: "true"
+
+# Branch protection configuration note:
+# Require the following status checks on the protected branch (e.g. `main`):
+#   - "Semgrep Security Review"   (job: semgrep)
+#   - "ESLint Security (backend)" (job: eslint-security)
+# The `semgrep` job exits non-zero when any HIGH/CRITICAL finding is present,
+# so requiring "Semgrep Security Review" blocks merges until findings are resolved.
