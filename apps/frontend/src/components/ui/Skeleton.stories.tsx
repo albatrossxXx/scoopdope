@@ -1,6 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react';
-import { within, expect } from '@storybook/test';
-import { Skeleton, CourseCardSkeleton, CourseListSkeleton, DashboardSkeleton } from './Skeleton';
+import { Skeleton, CourseListSkeleton, DashboardSkeleton } from './Skeleton';
 
 const meta = {
   title: 'UI/Skeleton',
@@ -53,15 +52,6 @@ export const NoAnimation: Story = {
     width: 300,
     height: 200,
     animation: 'none',
-  },
-};
-
-export const CourseCardLoading: StoryObj<typeof meta> = {
-  render: () => <CourseCardSkeleton />,
-  play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    const skeleton = canvas.getByRole('status');
-    await expect(skeleton).toHaveAttribute('aria-busy', 'true');
   },
 };
 

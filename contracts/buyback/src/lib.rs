@@ -1,6 +1,7 @@
 #![no_std]
 use soroban_sdk::{
     contract, contractimpl, contracttype, symbol_short, Address, Env, String, Symbol, Vec, BytesN,
+    IntoVal,
 };
 
 // =============================================================================
@@ -294,8 +295,30 @@ impl BuybackContract {
         reserve_balance = reserve_balance.checked_add(amount).expect("arithmetic overflow");
         env.storage().instance().set(&DataKey::BuybackReserve, &reserve_balance);
 
+        // Notify the token contract that these tokens are now locked in the
+        // buyback reserve so they are excluded from circulating supply.
+        Self::notify_token_lock(&env, amount);
+
         // Transfer XLM to contract (assuming XLM is the native asset)
         // In Soroban, this would require implementing the transfer logic
+    }
+
+    /// Release tokens from the buyback reserve back into circulation.
+    /// Only the admin may release reserve tokens.
+    pub fn release_from_reserve(env: Env, admin: Address, amount: i128) {
+        admin.require_auth();
+        let stored_admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
+        assert!(admin == stored_admin, "Only admin can release reserve tokens");
+        assert!(amount > 0, "Amount must be positive");
+
+        let mut reserve_balance: i128 = env.storage().instance().get(&DataKey::BuybackReserve).unwrap_or(0);
+        assert!(reserve_balance >= amount, "Insufficient reserve balance");
+        reserve_balance = reserve_balance.checked_sub(amount).expect("arithmetic overflow");
+        env.storage().instance().set(&DataKey::BuybackReserve, &reserve_balance);
+
+        // Notify the token contract that these tokens are unlocked and count
+        // toward circulating supply again.
+        Self::notify_token_unlock(&env, amount);
     }
 
     /// Returns the current buyback reserve balance.
@@ -418,6 +441,32 @@ impl BuybackContract {
         2000 // Mock price: 0.02 XLM per BST
     }
 
+    /// Notify the token contract that `amount` tokens have been locked into the
+    /// buyback reserve, reducing circulating supply.
+    fn notify_token_lock(env: &Env, amount: i128) {
+        let token_contract: Address = env.storage().instance().get(&DataKey::TokenContract).unwrap();
+        let mut args = Vec::new(env);
+        args.push_back(amount.into_val(env));
+        env.invoke_contract::<()>(
+            &token_contract,
+            &Symbol::new(env, "lock_buyback_tokens"),
+            args,
+        );
+    }
+
+    /// Notify the token contract that `amount` tokens have been released from
+    /// the buyback reserve, increasing circulating supply.
+    fn notify_token_unlock(env: &Env, amount: i128) {
+        let token_contract: Address = env.storage().instance().get(&DataKey::TokenContract).unwrap();
+        let mut args = Vec::new(env);
+        args.push_back(amount.into_val(env));
+        env.invoke_contract::<()>(
+            &token_contract,
+            &Symbol::new(env, "unlock_buyback_tokens"),
+            args,
+        );
+    }
+
     fn execute_buyback_via_dex(
         env: Env,
         xlm_amount: i128,
@@ -440,6 +489,11 @@ impl BuybackContract {
         let mut reserve_balance: i128 = env.storage().instance().get(&DataKey::BuybackReserve).unwrap_or(0);
         reserve_balance = reserve_balance.checked_sub(xlm_amount).expect("arithmetic overflow");
         env.storage().instance().set(&DataKey::BuybackReserve, &reserve_balance);
+
+        // Tokens acquired via buyback are held by the buyback subsystem and
+        // cannot vote, so lock them in the token contract's circulating supply
+        // accounting.
+        Self::notify_token_lock(&env, bst_to_buy);
 
         // Update total buyback amount
         let mut total_bought: i128 = env.storage().instance().get(&DataKey::TotalBuybackAmount).unwrap_or(0);

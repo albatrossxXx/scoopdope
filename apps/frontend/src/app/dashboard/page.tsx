@@ -24,11 +24,11 @@ import { Skeleton } from '@/components/ui/Skeleton';
 import { StreakWidget } from '@/components/ui/StreakWidget';
 import { TokenBalanceWidget } from '@/components/dashboard/TokenBalanceWidget';
 import { BalanceWidget } from '@/components/dashboard/BalanceWidget';
-import { CheckCircle2 } from 'lucide-react';
+import { CourseCardSkeleton } from '@/components/courses/CourseCardSkeleton';
+import { Award, BookOpen, CheckCircle2, Download, PlayCircle, TrendingUp } from 'lucide-react';
 import OnboardingWizard from '@/components/onboarding/OnboardingWizard';
 import { useOnboardingStore } from '@/store/onboarding.store';
 import { UserActivityDashboard } from '@/components/dashboard/UserActivityDashboard';
-import BadgeDisplay, { type BadgeProgress } from '@/components/profile/BadgeDisplay';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -81,7 +81,6 @@ export default function DashboardPage() {
   const [bundleEnrollments, setBundleEnrollments] = useState<any[]>([]);
   const [pathEnrollments, setPathEnrollments] = useState<any[]>([]);
   const [recommendations, setRecommendations] = useState<any[]>([]);
-  const [badges, setBadges] = useState<BadgeProgress[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -124,7 +123,6 @@ export default function DashboardPage() {
         setBundleEnrollments(bundlesRes.data ?? []);
         setPathEnrollments(pathsRes.data ?? []);
         setRecommendations(recsRes.data?.data ?? []);
-        setBadges(badgesRes.data ?? []);
 
         const progressRecords: ProgressRecord[] = (progressRes.data ?? []).map(
           (p: any) => ({
@@ -218,6 +216,9 @@ export default function DashboardPage() {
     () => inProgressCourses.slice(0, 3),
     [inProgressCourses],
   );
+
+  /** Most recent credentials (certificates are already sorted newest first) */
+  const recentCredentials = useMemo(() => certificates.slice(0, 5), [certificates]);
 
   /** Certificate IDs keyed by courseId for quick lookup */
   const certByCourse = useMemo(
@@ -321,7 +322,7 @@ export default function DashboardPage() {
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               {isLoading
                 ? Array.from({ length: 3 }).map((_, idx) => (
-                    <Skeleton key={idx} className="h-24 rounded-xl" />
+                    <CourseCardSkeleton key={idx} variant="compact" />
                   ))
                 : recentCourses.map((course) => (
                     <Link

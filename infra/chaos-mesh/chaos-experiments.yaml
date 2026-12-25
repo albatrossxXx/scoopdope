@@ -37,6 +37,31 @@ spec:
     cron: "@daily"
 ---
 apiVersion: chaos-mesh.org/v1alpha1
+kind: NetworkChaos
+metadata:
+  name: scoopdope-soroban-rpc-outage
+  namespace: default
+spec:
+  action: partition
+  mode: all
+  selector:
+    namespaces:
+      - default
+    labelSelectors:
+      app: scoopdope-backend
+  direction: to
+  target:
+    mode: all
+    selector:
+      namespaces:
+        - default
+      labelSelectors:
+        app: soroban-rpc
+  duration: 3m
+  scheduler:
+    cron: "0 5 * * *"
+---
+apiVersion: chaos-mesh.org/v1alpha1
 kind: PodChaos
 metadata:
   name: scoopdope-db-failure

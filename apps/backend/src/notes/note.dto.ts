@@ -1,11 +1,20 @@
 import { IsString, IsNumber, IsOptional, Min } from 'class-validator';
+import { Sanitize } from 'class-sanitizer';
+import { StripHtmlSanitizer } from '../common/sanitizers/strip-html.sanitizer';
 
 export class CreateNoteDto {
-  @IsString() content: string;
+  @IsString()
+  @Sanitize(StripHtmlSanitizer)
+  content: string;
+
   @IsOptional() @IsNumber() @Min(0) timestamp?: number;
 }
 
 export class UpdateNoteDto {
-  @IsOptional() @IsString() content?: string;
+  @IsOptional()
+  @IsString()
+  @Sanitize(StripHtmlSanitizer)
+  content?: string;
+
   @IsOptional() @IsNumber() @Min(0) timestamp?: number;
 }

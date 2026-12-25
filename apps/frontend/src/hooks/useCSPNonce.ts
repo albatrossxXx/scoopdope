@@ -1,21 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useContext, useEffect } from 'react';
+import { NonceContext } from '@/components/NonceProvider';
 
 /**
- * Hook to get the CSP nonce from request headers
- * Used for inline scripts and styles
+ * Hook to get the per-request CSP nonce provided by the root layout
  */
 export function useCSPNonce(): string | undefined {
-  const [nonce, setNonce] = useState<string | undefined>();
-
-  useEffect(() => {
-    // Get nonce from meta tag set by middleware
-    const nonceElement = document.querySelector('meta[property="csp-nonce"]');
-    if (nonceElement) {
-      setNonce(nonceElement.getAttribute('content') || undefined);
-    }
-  }, []);
-
-  return nonce;
+  return useContext(NonceContext);
 }
 
 /**

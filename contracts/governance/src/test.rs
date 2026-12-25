@@ -83,6 +83,40 @@ fn test_quorum_check() {
 }
 
 #[test]
+fn test_quorum_uses_circulating_supply() {
+    let (env, client, _admin, proposer, voter) = setup();
+
+    // Total supply is 1000, but 900 tokens are locked in vesting/pool/buyback,
+    // so circulating supply is 100. A single vote (1 token) is 1% of circulating
+    // supply and should satisfy a 100 bps (1%) quorum threshold.
+    client.set_supply_snapshot(&1000, &900);
+    assert_eq!(client.get_circulating_supply(), 100);
+
+    let proposal_id = client.create_proposal(&proposer, &String::from_str(&env, "Upgrade"));
+    assert!(!client.has_quorum(&proposal_id));
+
+    client.vote(&voter, &proposal_id, &true);
+    assert!(client.has_quorum(&proposal_id));
+}
+
+#[test]
+fn test_quorum_fails_when_all_supply_locked() {
+    let (env, client, _admin, proposer, voter) = setup();
+
+    // All total supply is locked, so circulating supply is zero.
+    client.set_supply_snapshot(&1000, &1000);
+    assert_eq!(client.get_circulating_supply(), 0);
+
+    let proposal_id = client.create_proposal(&proposer, &String::from_str(&env, "Upgrade"));
+
+    client.vote(&voter, &proposal_id, &true);
+    assert!(!client.has_quorum(&proposal_id));
+
+    let result = client.try_execute(&proposal_id);
+    assert_eq!(result, Err(Ok(Error::QuorumNotMet)));
+}
+
+#[test]
 fn test_execute_proposal() {
     let (env, client, _admin, proposer, voter) = setup();
 

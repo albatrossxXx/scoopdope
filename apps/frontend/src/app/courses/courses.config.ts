@@ -2,6 +2,9 @@ import { useEffect, useState } from 'react';
 
 export type SortOption = 'newest' | 'oldest' | 'popular' | 'rating';
 
+/** Courses requested per page; also the number of skeletons shown while loading. */
+export const COURSES_PAGE_SIZE = 9;
+
 export const LEVELS = ['beginner', 'intermediate', 'advanced'] as const;
 export const CATEGORIES = ['Blockchain', 'DeFi', 'Smart Contracts', 'Web3', 'Stellar'] as const;
 export const LANGUAGES = [

@@ -23,6 +23,12 @@ export const validationSchema = Joi.object({
   // JWT
   JWT_SECRET: Joi.string().min(32).required(),
 
+  // MFA — 32-byte AES-256 key, hex-encoded
+  MFA_ENCRYPTION_KEY: Joi.string()
+    .hex()
+    .length(64)
+    .when('NODE_ENV', { is: 'production', then: Joi.required(), otherwise: Joi.optional().allow('') }),
+
   // Redis
   REDIS_URL: Joi.string().uri().optional(),
   REDIS_HOST: Joi.string().optional(),

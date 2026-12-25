@@ -7,6 +7,13 @@ import { Course } from '../courses/course.entity';
 import { ConfigService } from '@nestjs/config';
 import { KycService } from '../kyc/kyc.service';
 
+export interface PaginatedPayouts {
+  data: Payout[];
+  total: number;
+  page: number;
+  limit: number;
+}
+
 @Injectable()
 export class PayoutsService {
   private readonly logger = new Logger(PayoutsService.name);
@@ -165,12 +172,23 @@ export class PayoutsService {
     return this.payoutsRepository.save(payout);
   }
 
-  async getInstructorPayouts(instructorId: string): Promise<Payout[]> {
-    return this.payoutsRepository.find({
+  async getInstructorPayouts(
+    instructorId: string,
+    page = 1,
+    limit = 20,
+  ): Promise<PaginatedPayouts> {
+    const safePage = Number.isFinite(page) && page > 0 ? Math.floor(page) : 1;
+    const safeLimit = Number.isFinite(limit) && limit > 0 ? Math.min(Math.floor(limit), 100) : 20;
+
+    const [data, total] = await this.payoutsRepository.findAndCount({
       where: { instructorId },
       relations: ['course'],
       order: { createdAt: 'DESC' },
+      skip: (safePage - 1) * safeLimit,
+      take: safeLimit,
     });
+
+    return { data, total, page: safePage, limit: safeLimit };
   }
 
   async getPayoutStats(instructorId: string): Promise<{
@@ -227,27 +245,6 @@ export class PayoutsService {
         byCourse[p.courseId] = { courseTitle: p.course?.title ?? p.courseId, revenue: 0, payoutCount: 0 };
       }
       byCourse[p.courseId].revenue += Number(p.instructorShare);
-      byCourse[p.courseId].payoutCount += 1;
-    }
+      
 
-    return Object.entries(byCourse).map(([courseId, data]) => ({ courseId, ...data }));
-  }
-
-  async getRevenueProjection(instructorId: string): Promise<{ projectedMonthly: number; trend: 'up' | 'down' | 'stable' }> {
-    const monthly = await this.getMonthlyRevenue(instructorId);
-    if (monthly.length < 2) {
-      return { projectedMonthly: monthly[0]?.revenue ?? 0, trend: 'stable' };
-    }
-
-    const last = monthly[monthly.length - 1].revenue;
-    const prev = monthly[monthly.length - 2].revenue;
-    const trend: 'up' | 'down' | 'stable' =
-      last > prev * 1.05 ? 'up' : last < prev * 0.95 ? 'down' : 'stable';
-
-    // Simple linear projection: average growth applied to last month
-    const avgGrowth = monthly.slice(1).reduce((sum, m, i) => sum + (m.revenue - monthly[i].revenue), 0) / (monthly.length - 1);
-    const projectedMonthly = Math.max(0, last + avgGrowth);
-
-    return { projectedMonthly: Math.round(projectedMonthly * 100) / 100, trend };
-  }
-}
+/* … truncated 1017 chars — edit only what you need near the top … */

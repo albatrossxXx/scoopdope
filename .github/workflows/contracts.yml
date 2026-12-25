@@ -5,17 +5,25 @@ on:
     branches: ['**']
     paths:
       - 'contracts/**'
+      - 'stellar/**'
+      - 'certificates/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'scripts/validate-abis.js'
+      - 'docker-compose.test.yml'
+      - 'tests/e2e/**'
       - '.github/workflows/contracts.yml'
   pull_request:
     branches: [main, develop]
     paths:
       - 'contracts/**'
+      - 'stellar/**'
+      - 'certificates/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'scripts/validate-abis.js'
+      - 'docker-compose.test.yml'
+      - 'tests/e2e/**'
       - '.github/workflows/contracts.yml'
 
 jobs:
@@ -46,8 +54,8 @@ jobs:
         run: cargo test --all
         working-directory: contracts
 
-      - name: cargo test with fuzz (60s timeout)
-        run: timeout 60 cargo test --lib fuzz || true
+      - name: cargo test (proptest suite)
+        run: cargo test --lib fuzz_tests -- --nocapture
         working-directory: contracts
 
       - name: cargo fmt check
@@ -75,6 +83,37 @@ jobs:
       - name: cargo deny
         run: cargo deny check
         working-directory: contracts
+
+  token-fuzz:
+    name: Contracts - Token Proptest Fuzz Suite
+    runs-on: ubuntu-latest
+    # Run on every push to main and on every PR targeting main so that
+    # arithmetic regressions are caught before merge.
+    if: >
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      github.event_name == 'pull_request'
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            contracts
+
+      - name: Run proptest fuzz suite (token contract)
+        env:
+          # Run each proptest strategy for 10 000 cases.
+          PROPTEST_CASES: 10000
+        run: cargo test --lib fuzz_tests -- --nocapture
+        working-directory: contracts/token
 
   liquidity-pool-testnet-integration:
     name: Contracts - Liquidity Pool Testnet Integration
@@ -142,6 +181,41 @@ jobs:
 
       - name: Build WASM contracts
         run: ./scripts/build.sh
+
+      - name: Check contract WASM sizes
+        run: |
+          MAX_SIZE=65536  # 64 KB
+          shopt -s nullglob
+          wasms=(target/wasm32-unknown-unknown/release/*.wasm)
+          if [ ${#wasms[@]} -eq 0 ]; then
+            echo "ERROR: no WASM binaries found in target/wasm32-unknown-unknown/release"
+            exit 1
+          fi
+          {
+            echo "### Contract WASM sizes"
+            echo ""
+            echo "| Contract | Size (bytes) | Size (KB) | Budget (64 KB) |"
+            echo "| --- | ---: | ---: | --- |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          failed=0
+          for wasm in "${wasms[@]}"; do
+            size=$(wc -c < "$wasm")
+            kb=$(awk -v s="$size" 'BEGIN { printf "%.2f", s / 1024 }')
+            name=$(basename "$wasm")
+            echo "$name: ${size} bytes"
+            if [ "$size" -gt "$MAX_SIZE" ]; then
+              echo "ERROR: $name exceeds 64 KB (${size} bytes)"
+              echo "| $name | $size | $kb | FAIL |" >> "$GITHUB_STEP_SUMMARY"
+              failed=1
+            else
+              echo "| $name | $size | $kb | OK |" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+          if [ "$failed" -ne 0 ]; then
+            echo "One or more contract WASM binaries exceed the 64 KB size budget."
+            exit 1
+          fi
+        working-directory: contracts
 
       - name: Upload WASM artifacts
         uses: actions/upload-artifact@v4
@@ -253,3 +327,106 @@ jobs:
 
       - name: Run e2e suite
         run: npm run test:e2e -- --grep @e2e
+
+  e2e-contracts:
+    name: Contracts - E2E Certificate Issuance
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Runs on pushes to main and on PRs touching stellar/, certificates/ or contracts/.
+    if: |
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'pull_request' && (
+        contains(github.event.pull_request.changed_files, 'stellar/') ||
+        contains(github.event.pull_request.changed_files, 'certificates/') ||
+        contains(github.event.pull_request.changed_files, 'contracts/')
+      ))
+
+    env:
+      STELLAR_NETWORK: local
+      STELLAR_RPC_URL: http://localhost:8000/soroban/rpc
+      STELLAR_HORIZON_URL: http://localhost:8000
+      API_BASE_URL: http://localhost:3000
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/app_test
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            contracts
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Start local Soroban test stack
+        run: docker compose -f docker-compose.test.yml up -d --wait
+
+      - name: Wait for Soroban RPC
+        run: |
+          for i in $(seq 1 60); do
+            if curl -sf "$STELLAR_RPC_URL" > /dev/null; then
+              echo "Soroban RPC is ready."
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::Soroban RPC did not become ready in time."
+          docker compose -f docker-compose.test.yml logs
+          exit 1
+
+      - name: Build WASM contracts
+        run: ./scripts/build.sh
+
+      - name: Deploy CertificateContract and AnalyticsContract
+        run: npm run deploy:contracts:local
+
+      - name: Seed student and submit 100% progress
+        run: npm run seed:e2e && npm run test:e2e:seed-progress
+
+      - name: Run certificate issuance E2E test
+        run: npx jest tests/e2e/certificate-issuance.test.ts --runInBand --forceExit
+
+      - name: Tear down Docker stack
+        if: always()
+        run: docker compose -f docker-compose.test.yml down -v
+
+  openapi-validation:
+    name: Contracts - OpenAPI Spec Lint & Validation
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate OpenAPI spec
+        run: npm run openapi:generate
+
+      - name: Lint OpenAPI spec with Spectral
+        run: npx spectral lint openapi.json --fail-severity=error
+
+      - name: Run OpenAPI validation integration tests
+        run: npm run test:openapi-validation

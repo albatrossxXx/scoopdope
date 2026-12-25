@@ -10,6 +10,11 @@ import { User } from '../src/users/user.entity';
 import { RefreshToken } from '../src/auth/refresh-token.entity';
 import { PasswordResetToken } from '../src/auth/password-reset-token.entity';
 import { SanitizationPipe } from '../src/common/pipes/sanitization.pipe';
+import { RichHtmlSanitizer } from '../src/common/sanitizers/rich-html.sanitizer';
+import { StripHtmlSanitizer } from '../src/common/sanitizers/strip-html.sanitizer';
+import { CreatePostDto } from '../src/forums/dto/create-post.dto';
+import { CreateReplyDto } from '../src/forums/dto/create-reply.dto';
+import { CreateNoteDto } from '../src/notes/note.dto';
 
 describe('Input Sanitization (E2E)', () => {
   let app: INestApplication;
@@ -106,5 +111,124 @@ describe('Input Sanitization (E2E)', () => {
       .expect(200);
 
     expect(updateResp.body.username).toBe('cooluser');
+  });
+});
+
+describe('XSS Sanitization – Forum and Note DTOs', () => {
+  const richSanitizer = new RichHtmlSanitizer();
+  const stripSanitizer = new StripHtmlSanitizer();
+  const pipe = new SanitizationPipe();
+
+  // ── CreatePostDto ────────────────────────────────────────────────────────
+
+  describe('CreatePostDto.content (rich HTML)', () => {
+    it('strips <script> tags', async () => {
+      const result = await pipe.transform(
+        { title: 'Hello', content: '<p>Hello</p><script>alert(1)</script>' },
+        { type: 'body', metatype: CreatePostDto, data: '' },
+      );
+      expect(result.content).not.toContain('<script');
+      expect(result.content).toContain('<p>Hello</p>');
+    });
+
+    it('preserves allowed formatting tags', async () => {
+      const html = '<p><b>Bold</b> and <i>italic</i></p><ul><li>item</li></ul><code>fn()</code>';
+      const result = await pipe.transform(
+        { title: 'T', content: html },
+        { type: 'body', metatype: CreatePostDto, data: '' },
+      );
+      expect(result.content).toContain('<b>Bold</b>');
+      expect(result.content).toContain('<i>italic</i>');
+      expect(result.content).toContain('<ul>');
+      expect(result.content).toContain('<code>fn()</code>');
+    });
+
+    it('strips onerror attributes from allowed tags', async () => {
+      const result = await pipe.transform(
+        { title: 'T', content: '<a href="https://ok.com" onerror="alert(1)">link</a>' },
+        { type: 'body', metatype: CreatePostDto, data: '' },
+      );
+      expect(result.content).not.toContain('onerror');
+      expect(result.content).toContain('href');
+    });
+  });
+
+  describe('CreatePostDto.title (plain text)', () => {
+    it('strips all HTML from title', async () => {
+      const result = await pipe.transform(
+        { title: '<b>Injected</b><script>evil()</script>', content: 'body' },
+        { type: 'body', metatype: CreatePostDto, data: '' },
+      );
+      expect(result.title).not.toContain('<');
+      expect(result.title).toContain('Injected');
+    });
+  });
+
+  // ── CreateReplyDto ───────────────────────────────────────────────────────
+
+  describe('CreateReplyDto.content (plain text)', () => {
+    it('strips <script> tags from reply content', async () => {
+      const result = await pipe.transform(
+        { content: 'Answer<script>alert(1)</script>' },
+        { type: 'body', metatype: CreateReplyDto, data: '' },
+      );
+      expect(result.content).not.toContain('<script');
+      expect(result.content).toContain('Answer');
+    });
+
+    it('strips all HTML from reply', async () => {
+      const result = await pipe.transform(
+        { content: '<b>bold</b> text' },
+        { type: 'body', metatype: CreateReplyDto, data: '' },
+      );
+      expect(result.content).not.toContain('<b>');
+      expect(result.content).toContain('bold');
+    });
+  });
+
+  // ── CreateNoteDto ────────────────────────────────────────────────────────
+
+  describe('CreateNoteDto.content (plain text)', () => {
+    it('strips <script> tags from note content before DB write', async () => {
+      const result = await pipe.transform(
+        { content: 'My note<script>alert(1)</script>' },
+        { type: 'body', metatype: CreateNoteDto, data: '' },
+      );
+      expect(result.content).not.toContain('<script');
+      expect(result.content).toContain('My note');
+    });
+
+    it('strips all HTML tags from note content', async () => {
+      const result = await pipe.transform(
+        { content: '<img src=x onerror=alert(1)>Notes' },
+        { type: 'body', metatype: CreateNoteDto, data: '' },
+      );
+      expect(result.content).not.toMatch(/<img|onerror/i);
+      expect(result.content).toContain('Notes');
+    });
+  });
+
+  // ── Sanitizer unit assertions ────────────────────────────────────────────
+
+  describe('RichHtmlSanitizer', () => {
+    it('removes <script> and preserves <p>', () => {
+      const out = richSanitizer.sanitize('<p>safe</p><script>alert(1)</script>');
+      expect(out).not.toContain('<script');
+      expect(out).toContain('<p>safe</p>');
+    });
+
+    it('allows <code> and <pre>', () => {
+      expect(richSanitizer.sanitize('<pre><code>x = 1</code></pre>')).toBe(
+        '<pre><code>x = 1</code></pre>',
+      );
+    });
+  });
+
+  describe('StripHtmlSanitizer', () => {
+    it('strips all HTML', () => {
+      const out = stripSanitizer.sanitize('<b>bold</b><script>evil()</script>');
+      expect(out).not.toContain('<');
+      expect(out).toContain('bold');
+    });
   });
 });

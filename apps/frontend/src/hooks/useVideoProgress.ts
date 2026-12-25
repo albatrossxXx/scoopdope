@@ -25,6 +25,8 @@ interface UseVideoProgressReturn {
  *
  * - Debounces API calls to at most once per 10 seconds during playback.
  * - Flushes immediately on pause and on video end.
+ * - Uses navigator.sendBeacon for the unload flush so the request survives
+ *   tab close (falls back to a fire-and-forget fetch when unavailable).
  * - Retries failed requests up to MAX_RETRIES times.
  * - Calls onComplete and marks lesson as 100% when video ends.
  * - Updates the Zustand progress store after each successful response.
@@ -36,10 +38,17 @@ export function useVideoProgress({
 }: UseVideoProgressOptions): UseVideoProgressReturn {
   const markLesson = useProgressStore((s) => s.markLesson);
 
-  // Store the latest progress pct so the interval can flush it
+  // Store the latest progress pct so the interval can flush it.
   const pendingPctRef = useRef<number | null>(null);
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const completedRef = useRef(false);
+
+  // Keep courseId / lessonId accessible inside event handlers without
+  // recreating them on every render.
+  const courseIdRef = useRef(courseId);
+  const lessonIdRef = useRef(lessonId);
+  useEffect(() => { courseIdRef.current = courseId; }, [courseId]);
+  useEffect(() => { lessonIdRef.current = lessonId; }, [lessonId]);
 
   /** Send a progress update with exponential-ish retry */
   const sendProgress = useCallback(
@@ -55,10 +64,10 @@ export function useVideoProgress({
         // Silent failure after MAX_RETRIES
       }
     },
-    [courseId, lessonId, markLesson]
+    [courseId, lessonId, markLesson],
   );
 
-  /** Flush the latest pending progress immediately */
+  /** Flush the latest pending progress immediately via the normal API */
   const flush = useCallback(
     (currentTime: number, duration: number) => {
       const pct = computeProgressPct(currentTime, duration);
@@ -66,10 +75,10 @@ export function useVideoProgress({
       pendingPctRef.current = null;
       sendProgress(pct);
     },
-    [sendProgress]
+    [sendProgress],
   );
 
-  // Start debounce interval while mounted; clear on unmount
+  // Start debounce interval while mounted; clear on unmount.
   useEffect(() => {
     intervalRef.current = setInterval(() => {
       const pct = pendingPctRef.current;
@@ -87,26 +96,55 @@ export function useVideoProgress({
     };
   }, [sendProgress]);
 
+  // Register a beforeunload handler that uses sendBeacon for a reliable
+  // fire-and-forget flush. This does NOT show a "leave page?" dialog —
+  // it only ships the pending data.
+  useEffect(() => {
+    const handler = () => {
+      const pct = pendingPctRef.current;
+      if (pct === null) return;
+      pendingPctRef.current = null;
+
+      const baseUrl = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3000';
+      const url = `${baseUrl}/v1/progress`;
+      const body = JSON.stringify({
+        courseId: courseIdRef.current,
+        lessonId: lessonIdRef.current,
+        progressPct: pct,
+      });
+
+      if (typeof navigator !== 'undefined' && navigator.sendBeacon) {
+        navigator.sendBeacon(url, new Blob([body], { type: 'application/json' }));
+      } else {
+        // Best-effort fallback (may be cancelled by the browser)
+        sendProgress(pct);
+      }
+    };
+
+    window.addEventListener('beforeunload', handler);
+    return () => window.removeEventListener('beforeunload', handler);
+  }, [sendProgress]);
+
   const handleTimeUpdate = useCallback(
     (currentTime: number, duration: number) => {
       if (completedRef.current || !duration) return;
       const pct = computeProgressPct(currentTime, duration);
       pendingPctRef.current = pct;
     },
-    []
+    [],
   );
 
   const handlePause = useCallback(
     (currentTime: number, duration: number) => {
       flush(currentTime, duration);
     },
-    [flush]
+    [flush],
   );
 
   const handleEnded = useCallback(() => {
     if (completedRef.current) return;
     completedRef.current = true;
-    // Flush pending then mark 100%
+    // Clear any pending partial update and mark 100%
     pendingPctRef.current = null;
     sendProgress(100).then(() => {
       onComplete?.();

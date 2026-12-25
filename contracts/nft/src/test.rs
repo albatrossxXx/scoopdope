@@ -71,3 +71,53 @@ fn get_owner_nfts_returns_all_minted_for_owner() {
     client.mint_course_nft(&admin, &student, &instructor, &symbol_short!("c2"), &String::from_str(&env, "C2"), &200_000i128, &200u32);
     assert_eq!(client.get_owner_nfts(&student).len(), 2);
 }
+
+#[test]
+fn credential_nft_is_frozen_at_mint() {
+    let (env, client, admin) = setup();
+    let student    = Address::generate(&env);
+    let instructor = Address::generate(&env);
+    let nft_id = client.mint_course_nft(
+        &admin, &student, &instructor,
+        &symbol_short!("cred1"),
+        &String::from_str(&env, "Credential 1"),
+        &100_000i128,
+        &200u32,
+    );
+    assert!(client.is_frozen(&nft_id));
+}
+
+#[test]
+#[should_panic]
+fn update_metadata_panics_for_frozen_nft() {
+    let (env, client, admin) = setup();
+    let student    = Address::generate(&env);
+    let instructor = Address::generate(&env);
+    let nft_id = client.mint_course_nft(
+        &admin, &student, &instructor,
+        &symbol_short!("cred2"),
+        &String::from_str(&env, "Credential 2"),
+        &100_000i128,
+        &200u32,
+    );
+    client.update_metadata(&admin, &nft_id, &String::from_str(&env, "tampered"));
+}
+
+#[test]
+fn freeze_is_irreversible() {
+    let (env, client, admin) = setup();
+    let student    = Address::generate(&env);
+    let instructor = Address::generate(&env);
+    let nft_id = client.mint_course_nft(
+        &admin, &student, &instructor,
+        &symbol_short!("cred3"),
+        &String::from_str(&env, "Credential 3"),
+        &100_000i128,
+        &200u32,
+    );
+    client.freeze(&admin, &nft_id);
+    assert!(client.is_frozen(&nft_id));
+    // Freezing an already-frozen token must not unfreeze it.
+    client.freeze(&admin, &nft_id);
+    assert!(client.is_frozen(&nft_id));
+}

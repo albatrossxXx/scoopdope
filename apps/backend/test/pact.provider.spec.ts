@@ -14,11 +14,14 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import * as bcrypt from 'bcrypt';
+import { StellarService } from '../src/stellar/stellar.service';
+import { setupExternalMocks, resetExternalMocks } from './external-mocks';
 
 describe('Pact Provider Verification', () => {
   let app: INestApplication;
   let userRepo: Repository<User>;
   let courseRepo: Repository<Course>;
+  let stellarService: StellarService;
   let verifier: Verifier;
 
   const providerPort = parseInt(process.env.PACT_PROVIDER_PORT ?? '3000', 10);
@@ -100,6 +103,10 @@ describe('Pact Provider Verification', () => {
 
     userRepo = app.get(getRepositoryToken(User));
     courseRepo = app.get(getRepositoryToken(Course));
+    stellarService = app.get(StellarService);
+
+    // Install the shared external-service mocks (Stellar, mail, etc.)
+    setupExternalMocks(app);
 
     verifier = new Verifier({
       provider: 'Scoopdope-Backend',
@@ -260,13 +267,35 @@ describe('Pact Provider Verification', () => {
 
         // ── Wallet / Stellar ─────────────────────────
         'stellar account exists': async () => {
-          // Stellar controller returns mock data; no DB setup needed
+          resetExternalMocks(app);
+          jest.spyOn(stellarService, 'getAccountBalance').mockResolvedValue([
+            { asset_type: 'native', balance: '100.0000000' },
+          ]);
+        },
+        'account does not exist': async () => {
+          resetExternalMocks(app);
+          const notFound = Object.assign(new Error('Account not found on Stellar'), {
+            status: 404,
+            code: 'account_not_found',
+            response: { code: 'account_not_found', message: 'Account not found on Stellar' },
+          });
+          jest.spyOn(stellarService, 'getAccountBalance').mockRejectedValue(notFound);
+        },
+        'stellar rpc is down': async () => {
+          resetExternalMocks(app);
+          const unavailable = Object.assign(new Error('Stellar RPC unreachable'), {
+            status: 503,
+            code: 'stellar_unavailable',
+            response: { code: 'stellar_unavailable', message: 'Stellar RPC unreachable' },
+          });
+          jest.spyOn(stellarService, 'getAccountBalance').mockRejectedValue(unavailable);
         },
       },
     });
   });
 
   afterAll(async () => {
+    jest.restoreAllMocks();
     await app.close();
   });
 

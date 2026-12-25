@@ -17,6 +17,9 @@
 
 export const REDACTED = '[REDACTED]';
 
+/** Placeholder written in place of a Stellar secret seed (#1513). */
+export const REDACTED_STELLAR_SECRET = '[REDACTED_STELLAR_SECRET]';
+
 /** Longest error text written to a log before truncation. */
 export const MAX_LOGGED_ERROR_LENGTH = 500;
 
@@ -60,12 +63,18 @@ function normalizeKey(key: string): string {
 }
 
 /**
- * Stellar strkey secret: a 56-character `S…` string, plus the `T…`/`A…`
- * preauth and auth transaction keys. Anchored to the exact length so that
- * ordinary uppercase words in an error message are not mistaken for a key —
- * a broad `\bS[A-Z2-7]+\b` would redact words such as "SOMETHING".
+ * Stellar secret seed: `S` + 55 base32 characters. The boundaries only exclude
+ * base32 characters, not all word characters as `\b` would, so a seed is still
+ * caught after `_` or after a JSON-escaped newline (`\nS…`).
  */
-const STELLAR_SECRET_KEY = /\b[STA][A-Z2-7]{55}\b/g;
+const STELLAR_SECRET_SEED = /(?<![A-Z2-7])S[A-Z2-7]{55}(?![A-Z2-7])/g;
+
+/**
+ * Other 56-character strkeys: `T…`/`A…` preauth and auth transaction keys.
+ * Anchored to the exact length so that ordinary uppercase words in an error message are not mistaken for a key —
+ * a broad `\bT[A-Z2-7]+\b` would redact words such as "TIMEOUT".
+ */
+const STELLAR_AUTH_KEY = /\b[TA][A-Z2-7]{55}\b/g;
 
 /** Compact-serialisation JWT, e.g. the value of an `Authorization` header. */
 const JWT = /\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}/g;
@@ -88,6 +97,11 @@ const SENSITIVE_ASSIGNMENT =
  */
 const MNEMONIC_PHRASE = /\b(?:[a-z]{3,8} ){11,23}[a-z]{3,8}\b/g;
 
+/** Replace every Stellar secret seed in a string. */
+export function redactStellarSecrets(value: string): string {
+  return value.replace(STELLAR_SECRET_SEED, REDACTED_STELLAR_SECRET);
+}
+
 /**
  * Remove seed phrases, secret keys and bearer tokens from a string.
  *
@@ -102,7 +116,8 @@ export function redactSecrets(value: string): string {
     )
     .replace(AUTH_SCHEME, (match) => `${match.slice(0, match.indexOf(' ') + 1)}${REDACTED}`)
     .replace(JWT, REDACTED)
-    .replace(STELLAR_SECRET_KEY, REDACTED)
+    .replace(STELLAR_SECRET_SEED, REDACTED_STELLAR_SECRET)
+    .replace(STELLAR_AUTH_KEY, REDACTED)
     .replace(MNEMONIC_PHRASE, REDACTED);
 }
 

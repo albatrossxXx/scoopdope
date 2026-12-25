@@ -3,7 +3,6 @@ kind: Deployment
 metadata:
   name: scoopdope-backend
 spec:
-  replicas: 1
   template:
     spec:
       containers:

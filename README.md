@@ -313,3 +313,6 @@ docker compose down       # stop containers
 
 <!-- handsoff-issue-1313 -->
 - #1313: Implement Assignment Submission and Grading
+
+<!-- handsoff-issue-1530 -->
+- #1530: Add Storybook stories for all design system primitives — Button, Input, Select, Modal are missing visual states

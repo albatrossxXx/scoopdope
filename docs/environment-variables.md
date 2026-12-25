@@ -80,6 +80,7 @@ Consumed by `apps/backend`. Set these in the root `.env` (or `apps/backend/.env`
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
 | `JWT_SECRET` | ✅ Required 🔒 | — | Secret used to sign and verify JWT tokens. Must be at least 16 characters. Use a cryptographically random string of 32+ characters in production. |
+| `MFA_ENCRYPTION_KEY` | ✅ Production 🔒 | — | 32-byte AES-256-GCM key, hex-encoded (`openssl rand -hex 32`), used to encrypt MFA TOTP secrets at rest. |
 
 ### Google OAuth
 

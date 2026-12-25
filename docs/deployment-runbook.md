@@ -57,6 +57,7 @@ Complete every item before touching production. Check off as you go.
 | `DATABASE_HOST` / `PORT` / `USER` / `PASSWORD` / `NAME` | PostgreSQL connection |
 | `REDIS_URL` | `redis://host:6379` |
 | `JWT_SECRET` | Min 64 chars, random |
+| `MFA_ENCRYPTION_KEY` | `openssl rand -hex 32`; set before running migrations, and keep `ENCRYPTION_KEY` unchanged for that run |
 | `STELLAR_NETWORK` | Must be `mainnet` |
 | `STELLAR_SECRET_KEY` | Mainnet issuer keypair |
 | `SOROBAN_RPC_URL` | `https://soroban.stellar.org` |

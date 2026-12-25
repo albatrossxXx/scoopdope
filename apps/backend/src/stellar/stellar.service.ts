@@ -25,6 +25,7 @@ import {
   xdr,
 } from '@stellar/stellar-sdk';
 import { redactErrorMessage } from '../common/utils/log-redactor';
+import { courseIdToSymbol } from './course-symbol.util';
 import { MetricsService } from '../metrics/metrics.service';
 
 const MAX_RETRIES = 3;
@@ -361,11 +362,11 @@ export class StellarService implements OnApplicationShutdown {
     return this.trackTransaction(() =>
       pRetry(
         () =>
-          this.invokeContract(this.analyticsContractId ?? this.contractId, 'record_progress', [
-            new Address(studentPublicKey).toScVal(),
-            nativeToScVal(courseId, { type: 'symbol' }),
-            nativeToScVal(_progressPct, { type: 'i32' }),
-          ]),
+          this.invokeContract(
+            this.analyticsContractId ?? this.contractId,
+            'record_progress',
+            this.recordProgressArgs(studentPublicKey, courseId, _progressPct)
+          ),
         RETRY_OPTIONS
       )
     );
@@ -605,11 +606,21 @@ export class StellarService implements OnApplicationShutdown {
   }
 
   private async recordProgressOnChain(studentPublicKey: string, courseId: string): Promise<void> {
-    await this.invokeContract(this.analyticsContractId ?? this.contractId, 'record_progress', [
+    await this.invokeContract(
+      this.analyticsContractId ?? this.contractId,
+      'record_progress',
+      this.recordProgressArgs(studentPublicKey, courseId, 100)
+    );
+  }
+
+  /** Arguments for `record_progress(caller, student, course_id, progress_pct)`. */
+  private recordProgressArgs(studentPublicKey: string, courseId: string, progressPct: number) {
+    return [
+      new Address(Keypair.fromSecret(this.secretKey).publicKey()).toScVal(),
       new Address(studentPublicKey).toScVal(),
-      nativeToScVal(courseId, { type: 'symbol' }),
-      nativeToScVal(100, { type: 'i32' }),
-    ]);
+      nativeToScVal(courseIdToSymbol(courseId), { type: 'symbol' }),
+      nativeToScVal(progressPct, { type: 'u32' }),
+    ];
   }
 
   private async issueCredentialFallback(

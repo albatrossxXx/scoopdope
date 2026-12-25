@@ -222,22 +222,59 @@ function validateWebhookSignature(body, signature, timestamp, secret) {
 KYC workflows must comply with data protection and anti-money laundering obligations.
 
 - **Data minimization**: store only the information required for verification.
-- **Encryption**: encrypt sensitive data at rest and in transit.
-- **Access controls**: restrict access to KYC data to authorized personnel.
-- **Retention policy**: keep personal data only as long as required by policy and law.
-- **Audit logging**: log verification requests, status changes, and administrative reviews.
-- **Regulatory checks**: include sanction-list screening, identity validation, and risk scoring where required.
-- **Privacy notices**: obtain user consent and explain how identity data is used.
+- **Encryption**: encrypt identity documents at rest and in transit.
+- **Audit logging**: record who accessed or modified verification data and when.
+- **Retention**: delete documents once the retention period expires or the user requests deletion.
+- **Access control**: restrict document access to authorized personnel and services only.
 
-## User status management
+## Document storage encryption
 
-Model customer verification with clear internal statuses:
+All KYC identity documents (government-issued IDs, selfies, address proofs) are stored in a private S3 bucket with encryption at rest enforced.
 
-- `unverified`: no KYC process has started.
-- `pending`: verification is in progress.
-- `verified`: identity has been confirmed.
-- `rejected`: verification failed.
-- `suspended`: access is limited due to suspicious activity or compliance issues.
-- `expired`: verification must be refreshed because the existing check is no longer valid.
+### Server-side encryption (AES-256)
 
-Status transitions should be driven by provider results, manual review, or policy changes. Keep the workflow auditable and allow administrators to re-trigger verification when needed.
+Every upload to the KYC bucket must set server-side encryption explicitly:
+
+```typescript
+await s3.putObject({
+  Bucket: bucket,
+  Key: key,
+  Body: file.buffer,
+  ServerSideEncryption: 'AES256',
+});
+```
+
+A dedicated KMS key (`aws:kms`) may be used instead of `AES256` when per-tenant key management is required, but the default is `AES256`.
+
+### Retrieval via pre-signed URLs
+
+Stored documents are never exposed through public object URLs. Retrieval endpoints generate a time-limited pre-signed URL with a 15-minute expiry:
+
+```typescript
+const url = await s3.getSignedUrlPromise('getObject', {
+  Bucket: bucket,
+  Key: key,
+  Expires: 15 * 60,
+});
+```
+
+### Bucket public access block
+
+The KYC bucket must have all public access blocked:
+
+```bash
+aws s3api put-public-access-block \
+  --bucket "$KYC_DOCUMENTS_BUCKET" \
+  --public-access-block-configuration \
+  'BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true'
+```
+
+### Deployment verification
+
+The deployment pipeline verifies that the bucket has default encryption enabled before releasing:
+
+```bash
+aws s3api get-bucket-encryption --bucket "$KYC_DOCUMENTS_BUCKET"
+```
+
+The check fails the deployment if the bucket does not report `AES256` (or `aws:kms`) encryption.

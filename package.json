@@ -13,7 +13,8 @@
     "test": "npm run test --workspaces --if-present",
     "test:integration": "jest --config apps/backend/test/jest-integration.json --runInBand",
     "lint": "npm run lint --workspaces --if-present",
-    "check:licenses": "node scripts/check-licenses.js"
+    "check:licenses": "node scripts/check-licenses.js",
+    "mutation": "stryker run"
   },
   "devDependencies": {
     "license-checker": "^25.0.1",

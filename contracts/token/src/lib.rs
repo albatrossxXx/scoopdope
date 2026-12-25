@@ -45,6 +45,8 @@ pub enum DataKey {
     VestingAnalytics,
     /// Whether the contract is paused.
     Paused,
+    /// Circulating supply key.
+    CirculatingSupply,
     /// Test-only tracked balance entry.
     #[cfg(test)]
     TrackedBalance(u32),
@@ -183,6 +185,19 @@ fn set_total_supply(env: &Env, amount: i128) {
     env.storage().instance().set(&DataKey::TotalSupply, &amount);
 }
 
+fn get_circulating_supply(env: &Env) -> i128 {
+    env.storage()
+        .instance()
+        .get(&DataKey::CirculatingSupply)
+        .unwrap_or(0)
+}
+
+fn set_circulating_supply(env: &Env, amount: i128) {
+    env.storage()
+        .instance()
+        .set(&DataKey::CirculatingSupply, &amount);
+}
+
 fn get_allowance(env: &Env, owner: &Address, spender: &Address) -> i128 {
     env.storage()
         .instance()
@@ -257,6 +272,9 @@ impl TokenContract {
         admin.require_auth();
         env.storage().instance().set(&DataKey::Admin, &admin);
         env.storage().instance().set(&DataKey::TotalSupply, &0_i128);
+        env.storage()
+            .instance()
+            .set(&DataKey::CirculatingSupply, &0_i128);
     }
 
     // -------------------------------------------------------------------------
@@ -290,6 +308,44 @@ impl TokenContract {
             .instance()
             .get(&DataKey::TotalSupply)
             .unwrap_or(0)
+    }
+
+    /// Circulating supply = total supply minus tokens locked in vesting,
+    /// liquidity pool, and buyback reserve subsystems. Governance uses this
+    /// value as the quorum denominator.
+    pub fn circulating_supply(env: Env) -> i128 {
+        get_circulating_supply(&env)
+    }
+
+    /// Lock tokens held by a subsystem (vesting, liquidity pool, buyback
+    /// reserve). Decrements circulating supply. Admin only.
+    pub fn lock_tokens(env: Env, admin: Address, amount: i128) {
+        admin.require_auth();
+        let stored_admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
+        assert!(admin == stored_admin, "Only admin can lock tokens");
+        assert!(amount > 0, "Amount must be positive");
+
+        let current = get_circulating_supply(&env);
+        let new_circulating = current.checked_sub(amount).expect("arithmetic overflow");
+        assert!(new_circulating >= 0, "Insufficient circulating supply");
+        set_circulating_supply(&env, new_circulating);
+    }
+
+    /// Unlock tokens previously locked by a subsystem. Increments circulating
+    /// supply. Admin only.
+    pub fn unlock_tokens(env: Env, admin: Address, amount: i128) {
+        admin.require_auth();
+        let stored_admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
+        assert!(admin == stored_admin, "Only admin can unlock tokens");
+        assert!(amount > 0, "Amount must be positive");
+
+        let current = get_circulating_supply(&env);
+        let new_circulating = current.checked_add(amount).expect("arithmetic overflow");
+        assert!(
+            new_circulating <= get_total_supply(&env),
+            "Circulating supply exceeds total supply"
+        );
+        set_circulating_supply(&env, new_circulating);
     }
 
     // -------------------------------------------------------------------------
@@ -1160,6 +1216,13 @@ impl TokenContract {
         env.storage()
             .instance()
             .set(&DataKey::TotalSupply, &new_supply);
+
+        // Newly minted tokens are circulating unless explicitly locked.
+        let circulating = get_circulating_supply(env);
+        let new_circulating = circulating
+            .checked_add(amount)
+            .expect("arithmetic overflow");
+        set_circulating_supply(env, new_circulating);
     }
 
     fn sub_supply(env: &Env, amount: i128) {
@@ -1168,6 +1231,12 @@ impl TokenContract {
         env.storage()
             .instance()
             .set(&DataKey::TotalSupply, &new_supply);
+
+        // Burned tokens leave circulation; clamp at zero so locked tokens
+        // cannot drive circulating supply negative.
+        let circulating = get_circulating_supply(env);
+        let new_circulating = circulating.saturating_sub(amount);
+        set_circulating_supply(env, new_circulating);
     }
 
     fn vested_amount(schedule: &VestingSchedule, current_ledger: u32) -> i128 {

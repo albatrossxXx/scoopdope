@@ -9,11 +9,11 @@ import { BundleCard } from '@/components/ui/BundleCard';
 import { Badge } from '@/components/ui/Badge';
 import { BackToTopButton } from '@/components/ui/BackToTopButton';
 import { FilterChip } from '@/components/courses/FilterChip';
-import { CourseSkeletonCard } from '@/components/courses/CourseSkeletonCard';
 import { CourseCard } from '@/components/courses/CourseCard';
+import { CourseCardSkeleton } from '@/components/courses/CourseCardSkeleton';
 import { CourseFilters } from '@/components/courses/CourseFilters';
 import { SearchBar } from '@/components/ui/SearchBar';
-import { LANGUAGE_OPTIONS } from '@/lib/languages';
+import { COURSES_PAGE_SIZE, LANGUAGES } from './courses.config';
 import { useCoursesFilter } from './useCoursesFilter';
 import api from '@/lib/api';
 import { toast } from '@/lib/toast';
@@ -96,8 +96,8 @@ export default function CoursesPage() {
             className="rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500 dark:border-gray-700 dark:bg-gray-800 dark:text-white"
           >
             <option value="">All languages</option>
-            {LANGUAGE_OPTIONS.map((opt) => (
-              <option key={opt.code} value={opt.code}>{opt.label}</option>
+            {LANGUAGES.map((opt) => (
+              <option key={opt.value} value={opt.value}>{opt.label}</option>
             ))}
           </select>
         </div>
@@ -117,14 +117,14 @@ export default function CoursesPage() {
           </div>
         )}
 
-        {/* Announce result count to screen readers whenever results change */}
-        {!isLoading && (
-          <div aria-live="polite" aria-atomic="true" className="sr-only">
-            {query
-              ? `${courses.length} course${courses.length !== 1 ? 's' : ''} found for "${query}"`
-              : `${courses.length} course${courses.length !== 1 ? 's' : ''} found`}
-          </div>
-        )}
+        {/* Announce loading and result count to screen readers whenever results change */}
+        <div aria-live="polite" aria-atomic="true" className="sr-only">
+          {isLoading
+            ? 'Loading courses…'
+            : query
+            ? `${courses.length} course${courses.length !== 1 ? 's' : ''} found for "${query}"`
+            : `${courses.length} course${courses.length !== 1 ? 's' : ''} found`}
+        </div>
 
         <div
           className="grid gap-4 md:grid-cols-2 lg:grid-cols-3"
@@ -133,7 +133,7 @@ export default function CoursesPage() {
           aria-busy={isLoading}
         >
           {isLoading
-            ? Array.from({ length: 6 }).map((_, i) => <CourseSkeletonCard key={i} />)
+            ? Array.from({ length: COURSES_PAGE_SIZE }).map((_, i) => <CourseCardSkeleton key={i} />)
             : courses.length === 0
             ? <p className="col-span-3 text-gray-500 dark:text-gray-400">No courses match those filters.</p>
             : courses.map((course, i) => (
@@ -141,17 +141,20 @@ export default function CoursesPage() {
               ))}
         </div>
 
-        {isLoadingMore && (
-          <div className="flex justify-center py-8" aria-live="polite">
-            <div className="flex items-center gap-2 text-gray-500 dark:text-gray-400">
-              <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-blue-600" />
-              Loading more courses...
+        {/* Fixed-height slot, so these messages don't shift the footer when they appear */}
+        <div className="min-h-[5.5rem]">
+          {isLoadingMore && (
+            <div className="flex justify-center py-8" aria-live="polite">
+              <div className="flex items-center gap-2 text-gray-500 dark:text-gray-400">
+                <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-blue-600" />
+                Loading more courses...
+              </div>
             </div>
-          </div>
-        )}
-        {!isLoading && !hasMore && courses.length > 0 && (
-          <p className="text-center py-8 text-gray-500 dark:text-gray-400">You've reached the end of the list.</p>
-        )}
+          )}
+          {!isLoading && !hasMore && courses.length > 0 && (
+            <p className="text-center py-8 text-gray-500 dark:text-gray-400">You've reached the end of the list.</p>
+          )}
+        </div>
       </main>
       <CompareBar />
       <BackToTopButton />

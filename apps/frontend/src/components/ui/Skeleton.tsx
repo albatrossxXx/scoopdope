@@ -1,4 +1,5 @@
 import React from 'react';
+import { CourseCardSkeleton } from '@/components/courses/CourseCardSkeleton';
 
 interface SkeletonProps {
   className?: string;
@@ -43,24 +44,6 @@ export const Skeleton: React.FC<SkeletonProps> = ({
       role="status"
     >
       <span className="sr-only">Loading...</span>
-    </div>
-  );
-};
-
-export const CourseCardSkeleton: React.FC = () => {
-  return (
-    <div className="border rounded-lg overflow-hidden shadow-sm" aria-busy="true">
-      <Skeleton height={200} className="w-full" />
-      <div className="p-4 space-y-3">
-        <Skeleton height={24} width="80%" />
-        <Skeleton height={16} width="60%" />
-        <Skeleton height={16} width="100%" />
-        <Skeleton height={16} width="90%" />
-        <div className="flex justify-between items-center mt-4">
-          <Skeleton height={20} width={80} variant="rectangular" />
-          <Skeleton height={32} width={100} variant="rectangular" />
-        </div>
-      </div>
     </div>
   );
 };

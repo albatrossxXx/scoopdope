@@ -3,7 +3,7 @@ import { generateSecret, generateURI, verifySync } from 'otplib';
 import * as qrcode from 'qrcode';
 import * as crypto from 'crypto';
 import { UsersService } from '../users/users.service';
-import { EncryptionService } from '../common/encryption.service';
+import { MfaEncryptionService } from './mfa-encryption.service';
 import { AuditService } from '../audit/audit.service';
 import { AuditAction } from '../audit/audit-log.entity';
 
@@ -11,7 +11,7 @@ import { AuditAction } from '../audit/audit-log.entity';
 export class MfaService {
   constructor(
     private usersService: UsersService,
-    private encryptionService: EncryptionService,
+    private encryptionService: MfaEncryptionService,
     private auditService: AuditService,
   ) {}
 

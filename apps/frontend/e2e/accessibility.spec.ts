@@ -1,23 +1,82 @@
 import { test, expect } from '@playwright/test';
-import { injectAxe, checkA11y } from 'axe-playwright';
+import AxeBuilder from '@axe-core/playwright';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const WCAG_TAGS = ['wcag2a', 'wcag2aa'];
+const REPORT_DIR = path.resolve(process.cwd(), 'accessibility-reports');
+
+interface KeyRoute {
+  name: string;
+  path: string;
+}
+
+const KEY_ROUTES: KeyRoute[] = [
+  { name: 'homepage', path: '/' },
+  { name: 'courses', path: '/courses' },
+  { name: 'login', path: '/auth/login' },
+  { name: 'dashboard', path: '/dashboard' },
+  { name: 'course-detail', path: '/courses/1' },
+];
+
+function formatViolationSummary(route: KeyRoute, violations: any[]): string {
+  const lines: string[] = [];
+  lines.push(`Accessibility report for ${route.name} (${route.path})`);
+  lines.push(`WCAG 2.1 AA violations: ${violations.length}`);
+  for (const violation of violations) {
+    lines.push(
+      `- [${violation.impact ?? 'unknown'}] ${violation.id}: ${violation.help} (${violation.nodes?.length ?? 0} node(s))`,
+    );
+    for (const node of violation.nodes ?? []) {
+      lines.push(`    target: ${JSON.stringify(node.target)}`);
+    }
+  }
+  return lines.join('\n');
+}
+
+function writeReport(route: KeyRoute, violations: any[]): void {
+  fs.mkdirSync(REPORT_DIR, { recursive: true });
+  const file = path.join(REPORT_DIR, `${route.name}.json`);
+  fs.writeFileSync(
+    file,
+    JSON.stringify(
+      {
+        route: route.path,
+        name: route.name,
+        tags: WCAG_TAGS,
+        violationCount: violations.length,
+        violations,
+      },
+      null,
+      2,
+    ),
+  );
+}
 
 test.describe('Accessibility Tests - WCAG 2.1 AA Compliance', () => {
-  test.beforeEach(async ({ page }) => {
-    // Inject axe-core into the page
-    await injectAxe(page);
-  });
+  for (const route of KEY_ROUTES) {
+    test(`${route.name} (${route.path}) has no accessibility violations`, async ({
+      page,
+    }) => {
+      await page.goto(route.path);
+      await page.waitForLoadState('networkidle');
+
+      const results = await new AxeBuilder({ page })
+        .withTags(WCAG_TAGS)
+        .analyze();
+
+      writeReport(route, results.violations);
+      // eslint-disable-next-line no-console
+      console.log(formatViolationSummary(route, results.violations));
+
+      expect(
+        results.violations,
+        formatViolationSummary(route, results.violations),
+      ).toHaveLength(0);
+    });
+  }
 
   test.describe('Home Page', () => {
-    test('should have no accessibility violations', async ({ page }) => {
-      await page.goto('/');
-      await checkA11y(page, null, {
-        detailedReport: true,
-        detailedReportOptions: {
-          html: true,
-        },
-      });
-    });
-
     test('should have proper heading hierarchy', async ({ page }) => {
       await page.goto('/');
       const h1 = await page.locator('h1').count();
@@ -89,13 +148,6 @@ test.describe('Accessibility Tests - WCAG 2.1 AA Compliance', () => {
   });
 
   test.describe('Courses Page', () => {
-    test('should have no accessibility violations', async ({ page }) => {
-      await page.goto('/courses');
-      await checkA11y(page, null, {
-        detailedReport: true,
-      });
-    });
-
     test('should have proper list structure', async ({ page }) => {
       await page.goto('/courses');
       const lists = await page.locator('ul, ol').all();

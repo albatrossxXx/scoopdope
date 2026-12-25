@@ -1,6 +1,7 @@
 import {
   MAX_LOGGED_ERROR_LENGTH,
   REDACTED,
+  REDACTED_STELLAR_SECRET,
   redactErrorMessage,
   redactForLog,
   redactSecrets,
@@ -96,8 +97,13 @@ describe('log-redactor', () => {
       const error = new Error(`cannot decode ${SECRET_SEED}`);
       const result = redactErrorMessage(error);
       expect(result).not.toContain(SECRET_SEED);
-      expect(result).toContain(REDACTED);
+      expect(result).toBe(`cannot decode ${REDACTED_STELLAR_SECRET}`);
       expect(result).not.toContain('\n');
+    });
+
+    it('redacts a seed that follows an underscore or an escaped newline', () => {
+      expect(redactErrorMessage(`key_${SECRET_SEED}`)).toBe(`key_${REDACTED_STELLAR_SECRET}`);
+      expect(redactErrorMessage(JSON.stringify(`bad\n${SECRET_SEED}`))).not.toContain(SECRET_SEED);
     });
 
     it('never includes the stack trace', () => {

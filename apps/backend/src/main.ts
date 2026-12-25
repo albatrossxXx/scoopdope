@@ -247,6 +247,11 @@ async function bootstrap() {
   app.use((req, res, next) => requestValidation.use(req, res, next));
 
   app.setGlobalPrefix('v1', { exclude: ['health', 'health/live', 'health/ready', 'health/startup', 'health/environment', 'health/version', 'metrics'] });
+  // #1556: Enforce the documented OpenAPI contract at runtime. The global
+  // ValidationPipe strips undeclared properties (whitelist), rejects requests
+  // that contain them (forbidNonWhitelisted) and coerces query/path params to
+  // their declared DTO types (transform + enableImplicitConversion). Any
+  // violation is surfaced as a structured 400 by ValidationExceptionFilter.
   app.useGlobalPipes(
     new ValidationPipe({
       // Strip properties not declared in the DTO
@@ -259,6 +264,9 @@ async function bootstrap() {
       transformOptions: { enableImplicitConversion: true },
       // Return all constraint violations at once instead of stopping at first
       stopAtFirstError: false,
+      // #1556: Always return 400 for validation failures, including
+      // non-whitelisted properties in body, query and path params.
+      exceptionFactory: (errors) => new BadRequestException(errors),
     }),
     new SanitizationPipe(),
   );

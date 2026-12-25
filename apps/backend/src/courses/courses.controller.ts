@@ -525,6 +525,48 @@ export class CoursesController {
     return { created: created.length, failed: errors.length, errors };
   }
 
+  @Post(':id/clone')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('admin', 'instructor')
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'Clone an existing course as a new draft',
+    description:
+      'Creates a deep copy of the course structure (modules, lessons, quizzes, attachments) as a new draft course. Enrollments, reviews, and analytics are not copied. The clone title is prefixed with "Copy of ".',
+  })
+  @ApiResponse({
+    status: 201,
+    description: 'Course cloned successfully; returns the new draft course ID',
+    schema: {
+      example: {
+        id: 'uuid',
+        title: 'Copy of Intro to Stellar',
+        status: 'draft',
+      },
+    },
+  })
+  @ApiResponse({ status: 401, description: 'Unauthorized' })
+  @ApiResponse({ status: 403, description: 'Forbidden - insufficient permissions' })
+  @ApiResponse({ status: 404, description: 'Course not found' })
+  async clone(
+    @Param('id') id: string,
+    @Request() req: { user?: { id: string; role: string } },
+  ) {
+    const cloned = await this.coursesService.clone(id, req.user);
+    await this.auditService.log({
+      userId: req.user?.id,
+      action: AuditAction.COURSE_CREATE,
+      entityType: 'course',
+      entityId: cloned?.id,
+      metadata: { title: cloned?.title, clonedFromId: id },
+    });
+    return {
+      id: cloned?.id,
+      title: cloned?.title,
+      status: cloned?.status ?? CourseStatus.DRAFT,
+    };
+  }
+
   @Post(':id/variants')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('admin', 'instructor')
@@ -683,100 +725,5 @@ export class CoursesController {
       metadata: { status: CourseStatus.DRAFT },
     });
     return course;
-  }
-
-  @Patch(':id')
-  @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles('admin', 'instructor')
-  @ApiBearerAuth()
-  @ApiOperation({ summary: 'Update a course, including quiz retake policy' })
-  @ApiBody({
-    schema: {
-      example: {
-        maxAttempts: DEFAULT_MAX_ATTEMPTS,
-        cooldownHours: DEFAULT_COOLDOWN_HOURS,
-      },
-    },
-  })
-  @ApiResponse({ status: 200, description: 'Course updated successfully' })
-  @ApiResponse({
-    status: 400,
-    description: 'Bad request - invalid maxAttempts or cooldownHours',
-  })
-  @ApiResponse({ status: 401, description: 'Unauthorized' })
-  @ApiResponse({ status: 403, description: 'Forbidden - insufficient permissions' })
-  @ApiResponse({ status: 404, description: 'Course not found' })
-  async update(
-    @Param('id') id: string,
-    @Body() data: any,
-    @Request() req: { user?: { id: string; role: string } },
-  ) {
-    const course = await this.coursesService.update(
-      id,
-      this.normalizeRetakePolicy(data),
-      req.user,
-    );
-    await this.auditService.log({
-      userId: req.user?.id,
-      action: AuditAction.COURSE_UPDATE,
-      entityType: 'course',
-      entityId: course?.id,
-      metadata: { title: course?.title },
-    });
-    return course;
-  }
-
-  @Post(':id/quizzes/:quizId/attempts')
-  @UseGuards(JwtAuthGuard)
-  @ApiBearerAuth()
-  @ApiOperation({ summary: 'Submit a quiz attempt' })
-  @ApiResponse({
-    status: 201,
-    description: 'Quiz attempt submitted successfully',
-  })
-  @ApiResponse({
-    status: 403,
-    description:
-      'Forbidden - maximum attempts exhausted; response body includes retryAfter timestamp',
-    schema: {
-      example: {
-        statusCode: 403,
-        message: 'Maximum quiz attempts reached',
-        retryAfter: '2024-01-02T00:00:00.000Z',
-      },
-    },
-  })
-  @ApiResponse({ status: 401, description: 'Unauthorized' })
-  @ApiResponse({ status: 404, description: 'Quiz not found' })
-  async submitQuizAttempt(
-    @Param('id') id: string,
-    @Param('quizId') quizId: string,
-    @Body() data: any,
-    @Request() req: { user?: { id: string; role: string } },
-  ) {
-    try {
-      return await this.coursesService.submitAttempt(
-        req.user?.id,
-        quizId,
-        data,
-      );
-    } catch (err: any) {
-      if (err?.getStatus?.() === 403) {
-        const response = err.getResponse?.();
-        const retryAfter =
-          typeof response === 'object' && response !== null
-            ? response.retryAfter
-            : undefined;
-        if (retryAfter !== undefined) {
-          err.response = {
-            ...(typeof response === 'object' && response !== null
-              ? response
-              : { message: response }),
-            retryAfter,
-          };
-        }
-      }
-      throw err;
-    }
   }
 }

@@ -20,6 +20,11 @@ const DEFAULT_HORIZON_URLS: Record<StellarNetwork, string> = {
   mainnet: 'https://horizon.stellar.org',
 };
 
+const DEFAULT_RPC_URLS: Record<StellarNetwork, string> = {
+  testnet: 'https://soroban-testnet.stellar.org',
+  mainnet: 'https://soroban.stellar.org',
+};
+
 function resolveNetwork(): StellarNetwork {
   const raw = process.env.STELLAR_NETWORK?.trim().toLowerCase();
 
@@ -56,11 +61,24 @@ function resolveHorizonUrl(): string {
 
 export const stellarHorizonUrl: string = resolveHorizonUrl();
 
+function resolveRpcUrl(): string {
+  const raw = process.env.STELLAR_RPC_URL?.trim();
+
+  if (raw) {
+    return raw;
+  }
+
+  return DEFAULT_RPC_URLS[stellarNetwork];
+}
+
+export const stellarRpcUrl: string = resolveRpcUrl();
+
 export const stellarConfig = {
   network: stellarNetwork,
   networkPassphrase: stellarNetworkPassphrase,
   isMainnet,
   horizonUrl: stellarHorizonUrl,
+  rpcUrl: stellarRpcUrl,
 } as const;
 
 const DEFAULT_STELLAR_HEALTH_TIMEOUT_MS = 3000;

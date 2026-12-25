@@ -53,7 +53,23 @@ pub enum DataKey {
     PaymentRecord(u64),
     /// Reentrancy lock flag used by payout entry points.
     ReentrancyLock,
+    /// Number of ledgers a balance must remain untouched before it can be swept.
+    GracePeriodLedgers,
 }
+
+/// Accrued royalty balance for an address together with the ledger sequence at
+/// which it was last credited.
+#[contracttype]
+#[derive(Clone)]
+pub struct RoyaltyBalanceEntry {
+    /// Accrued, withdrawable amount, in the contract's smallest token unit.
+    pub amount: i128,
+    /// Ledger sequence of the most recent credit to this balance.
+    pub last_updated: u32,
+}
+
+/// Default grace period before unclaimed royalties may be swept (~180 days).
+const DEFAULT_GRACE_PERIOD_LEDGERS: u32 = 180 * 24 * 60 * 12;
 
 /// Percentage split applied to royalties for a single course.
 #[contracttype]
@@ -84,6 +100,8 @@ pub struct RoyaltyPayment {
 const DISTRIBUTE: Symbol = symbol_short!("dist");
 const WITHDRAW: Symbol = symbol_short!("wdraw");
 const SPLIT_SET: Symbol = symbol_short!("split");
+const ROYALTY_SWEPT: Symbol = symbol_short!("swept");
+const GRACE_SET: Symbol = symbol_short!("grace");
 
 #[contract]
 pub struct RoyaltyDistributionContract;
@@ -234,15 +252,12 @@ impl RoyaltyDistributionContract {
             .get(&DataKey::RoyaltyRecipient(course_id, 0))
             .expect("Creator not set");
 
-        let mut creator_balance: i128 = env
-            .storage()
-            .persistent()
-            .get(&DataKey::RoyaltyBalance(creator.clone()))
-            .unwrap_or(0);
-        creator_balance += creator_amount;
+        let mut creator_entry = Self::load_balance_entry(&env, &creator);
+        creator_entry.amount += creator_amount;
+        creator_entry.last_updated = env.ledger().sequence();
         env.storage()
             .persistent()
-            .set(&DataKey::RoyaltyBalance(creator), &creator_balance);
+            .set(&DataKey::RoyaltyBalance(creator), &creator_entry);
 
         let count: u32 = env
             .storage()
@@ -257,15 +272,12 @@ impl RoyaltyDistributionContract {
                 .get(&DataKey::RoyaltyRecipient(course_id, 1))
                 .expect("Contributor not set");
 
-            let mut contrib_balance: i128 = env
-                .storage()
-                .persistent()
-                .get(&DataKey::RoyaltyBalance(contributor.clone()))
-                .unwrap_or(0);
-            contrib_balance += contributor_amount;
+            let mut contrib_entry = Self::load_balance_entry(&env, &contributor);
+            contrib_entry.amount += contributor_amount;
+            contrib_entry.last_updated = env.ledger().sequence();
             env.storage()
                 .persistent()
-                .set(&DataKey::RoyaltyBalance(contributor), &contrib_balance);
+                .set(&DataKey::RoyaltyBalance(contributor), &contrib_entry);
         }
 
         let platform: Address = env
@@ -274,15 +286,12 @@ impl RoyaltyDistributionContract {
             .get(&DataKey::RoyaltyRecipient(course_id, count.saturating_sub(1)))
             .expect("Platform not set");
 
-        let mut platform_balance: i128 = env
-            .storage()
-            .persistent()
-            .get(&DataKey::RoyaltyBalance(platform.clone()))
-            .unwrap_or(0);
-        platform_balance += platform_amount;
+        let mut platform_entry = Self::load_balance_entry(&env, &platform);
+        platform_entry.amount += platform_amount;
+        platform_entry.last_updated = env.ledger().sequence();
         env.storage()
             .persistent()
-            .set(&DataKey::RoyaltyBalance(platform), &platform_balance);
+            .set(&DataKey::RoyaltyBalance(platform), &platform_entry);
 
         env.events()
             .publish((DISTRIBUTE, symbol_short!("crs")), (course_id, total_amount));
@@ -304,22 +313,114 @@ impl RoyaltyDistributionContract {
     pub fn withdraw_royalties(env: Env, recipient: Address) -> i128 {
         recipient.require_auth();
 
-        let balance: i128 = env
-            .storage()
-            .persistent()
-            .get(&DataKey::RoyaltyBalance(recipient.clone()))
-            .unwrap_or(0);
+        let entry = Self::load_balance_entry(&env, &recipient);
+        let balance = entry.amount;
 
         assert!(balance > 0, "No royalties to withdraw");
 
-        env.storage()
-            .persistent()
-            .set(&DataKey::RoyaltyBalance(recipient.clone()), &0);
+        env.storage().persistent().set(
+            &DataKey::RoyaltyBalance(recipient.clone()),
+            &RoyaltyBalanceEntry {
+                amount: 0,
+                last_updated: env.ledger().sequence(),
+            },
+        );
 
         env.events()
             .publish((WITHDRAW, symbol_short!("addr")), (recipient, balance));
 
         balance
+    }
+
+    /// Configure the grace period (in ledgers) that must elapse before an
+    /// unclaimed royalty balance can be swept to a treasury address.
+    ///
+    /// # Parameters
+    /// - `env`: The Soroban environment.
+    /// - `admin`: The contract administrator; must authorize this call.
+    /// - `ledgers`: Grace period in ledgers.
+    ///
+    /// # Panics
+    /// Panics if `admin` is not the stored administrator.
+    pub fn set_grace_period_ledgers(env: Env, admin: Address, ledgers: u32) {
+        admin.require_auth();
+        let stored_admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
+        assert!(admin == stored_admin, "Only admin can set grace period");
+
+        env.storage()
+            .instance()
+            .set(&DataKey::GracePeriodLedgers, &ledgers);
+
+        env.events()
+            .publish((GRACE_SET, symbol_short!("crs")), ledgers);
+    }
+
+    /// Return the configured grace period in ledgers.
+    ///
+    /// # Parameters
+    /// - `env`: The Soroban environment.
+    ///
+    /// # Returns
+    /// The configured grace period, or the default (~180 days) if unset.
+    pub fn get_grace_period_ledgers(env: Env) -> u32 {
+        env.storage()
+            .instance()
+            .get(&DataKey::GracePeriodLedgers)
+            .unwrap_or(DEFAULT_GRACE_PERIOD_LEDGERS)
+    }
+
+    /// Sweep an unclaimed royalty balance that has not been touched for longer
+    /// than the configured grace period to a treasury address.
+    ///
+    /// # Parameters
+    /// - `env`: The Soroban environment.
+    /// - `admin`: The contract administrator; must authorize this call.
+    /// - `recipient`: Address whose expired balance is being swept.
+    /// - `treasury`: Address receiving the swept funds.
+    ///
+    /// # Returns
+    /// The amount swept, in the contract's smallest token unit.
+    ///
+    /// # Panics
+    /// Panics if `admin` is not the stored administrator, if the recipient has
+    /// no balance, or if the grace period has not elapsed.
+    pub fn sweep_expired(
+        env: Env,
+        admin: Address,
+        recipient: Address,
+        treasury: Address,
+    ) -> i128 {
+        let guard = ReentrancyGuard::acquire(&env, DataKey::ReentrancyLock);
+
+        admin.require_auth();
+        let stored_admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
+        assert!(admin == stored_admin, "Only admin can sweep");
+
+        let entry = Self::load_balance_entry(&env, &recipient);
+        assert!(entry.amount > 0, "No royalties to sweep");
+
+        let grace_period_ledgers = Self::get_grace_period_ledgers(env.clone());
+        let age = env.ledger().sequence().saturating_sub(entry.last_updated);
+        assert!(age > grace_period_ledgers, "Grace period not elapsed");
+
+        let amount = entry.amount;
+
+        env.storage().persistent().set(
+            &DataKey::RoyaltyBalance(recipient.clone()),
+            &RoyaltyBalanceEntry {
+                amount: 0,
+                last_updated: env.ledger().sequence(),
+            },
+        );
+
+        env.events().publish(
+            (ROYALTY_SWEPT, symbol_short!("crs")),
+            (recipient, treasury, amount, symbol_short!("expired")),
+        );
+
+        guard.release(&env);
+
+        amount
     }
 
     /// Return the accrued, withdrawable royalty balance for an address.
@@ -331,10 +432,7 @@ impl RoyaltyDistributionContract {
     /// # Returns
     /// The current balance, or `0` if the address has no recorded balance.
     pub fn get_royalty_balance(env: Env, recipient: Address) -> i128 {
-        env.storage()
-            .persistent()
-            .get(&DataKey::RoyaltyBalance(recipient))
-            .unwrap_or(0)
+        Self::load_balance_entry(&env, &recipient).amount
     }
 
     /// Return the royalty split configured for a course.
@@ -368,6 +466,18 @@ impl RoyaltyDistributionContract {
         if persistent.has(&DataKey::RoyaltySplit(0)) {
             persistent.extend_ttl(&DataKey::RoyaltySplit(0), threshold, extend_to);
         }
+    }
+
+    /// Load the balance entry for an address, defaulting to a zero balance
+    /// stamped with the current ledger sequence when none is stored.
+    fn load_balance_entry(env: &Env, recipient: &Address) -> RoyaltyBalanceEntry {
+        env.storage()
+            .persistent()
+            .get(&DataKey::RoyaltyBalance(recipient.clone()))
+            .unwrap_or(RoyaltyBalanceEntry {
+                amount: 0,
+                last_updated: env.ledger().sequence(),
+            })
     }
 }
 

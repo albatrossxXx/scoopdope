@@ -131,6 +131,10 @@ export default () => {
     url: buildRedisUrl(),
   },
 
+  mfa: {
+    encryptionKey: optionalEnv('MFA_ENCRYPTION_KEY'),
+  },
+
   stellar: {
     network: process.env.STELLAR_NETWORK as 'testnet' | 'mainnet',
     secretKey: optionalEnv('STELLAR_SECRET_KEY'),

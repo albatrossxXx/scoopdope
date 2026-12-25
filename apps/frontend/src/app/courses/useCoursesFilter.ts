@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import useSWRInfinite from 'swr/infinite';
 import {
+  COURSES_PAGE_SIZE,
   LANGUAGES,
   DURATIONS,
   PRICE_RANGES,
@@ -178,7 +179,7 @@ export function useCoursesFilter() {
     }
 
     p.set('page', String(pageIndex + 1));
-    p.set('limit', '9');
+    p.set('limit', String(COURSES_PAGE_SIZE));
     return `/courses?${p.toString()}`;
   };
 
@@ -196,7 +197,7 @@ export function useCoursesFilter() {
 
   const courses = data ? data.flatMap((p) => p.data) : [];
   const isLoadingMore = isValidating && size > 1;
-  const hasMore = !!(data && data[data.length - 1]?.data.length === 9);
+  const hasMore = !!(data && data[data.length - 1]?.data.length === COURSES_PAGE_SIZE);
 
   const activeFilters = [
     ...(level ? [{ label: `Level: ${level}`, clear: () => applyFilter('level', '') }] : []),

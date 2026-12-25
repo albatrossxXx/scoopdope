@@ -38,6 +38,16 @@
       "outputs": []
     },
     {
+      "name": "batch_revoke",
+      "doc": "Atomically revoke up to 100 certificates in one transaction, emitting one revoke event per certificate. Admin only.",
+      "inputs": [
+        { "name": "admin", "type": "address" },
+        { "name": "ids", "type": "Vec<u64>" },
+        { "name": "reason", "type": "string" }
+      ],
+      "outputs": []
+    },
+    {
       "name": "get_certificate",
       "doc": "Retrieve full certificate record by ID.",
       "inputs": [

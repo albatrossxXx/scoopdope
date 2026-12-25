@@ -291,4 +291,89 @@ describe('CoursesService (Integration)', () => {
       expect(enrollmentCount[0].count).toBe(0);
     });
   });
+
+  describe('clone', () => {
+    const seedCloneableCourse = async () => {
+      const course = await service.create({
+        title: 'Original Course',
+        description: 'Original description',
+        level: 'intermediate',
+        isPublished: true,
+        status: CourseStatus.PUBLISHED,
+      });
+
+      const moduleRepo = dataSource.getRepository(CourseModule);
+      const lessonRepo = dataSource.getRepository(Lesson);
+      const quizRepo = dataSource.getRepository(Quiz);
+      const enrollmentRepo = dataSource.getRepository(Enrollment);
+
+      const courseModule = await moduleRepo.save(
+        moduleRepo.create({ title: 'Module 1', courseId: course.id, course } as any),
+      );
+
+      const lesson = await lessonRepo.save(
+        lessonRepo.create({
+          title: 'Lesson 1',
+          moduleId: courseModule.id,
+          courseModule,
+          videoUrl: 'https://example.com/video.mp4',
+        } as any),
+      );
+
+      const quiz = await quizRepo.save(
+        quizRepo.create({ title: 'Quiz 1', lessonId: lesson.id, lesson } as any),
+      );
+
+      const enrollment = await enrollmentRepo.save(
+        enrollmentRepo.create({ courseId: course.id, course, userId: 'user-1' } as any),
+      );
+
+      return { course, courseModule, lesson, quiz, enrollment };
+    };
+
+    it('should clone the full course structure as a draft without enrollments', async () => {
+      const { course, courseModule, lesson, quiz, enrollment } = await seedCloneableCourse();
+
+      const cloned = await service.clone(course.id);
+
+      expect(cloned).toBeDefined();
+      expect(cloned.id).not.toBe(course.id);
+      expect(cloned.title).toBe(`Copy of ${course.title}`);
+      expect(cloned.status).toBe(CourseStatus.DRAFT);
+      expect(cloned.isPublished).toBe(false);
+
+      const clonedModules = await dataSource
+        .getRepository(CourseModule)
+        .find({ where: { courseId: cloned.id } });
+      expect(clonedModules).toHaveLength(1);
+      expect(clonedModules[0].id).not.toBe(courseModule.id);
+      expect(clonedModules[0].title).toBe(courseModule.title);
+
+      const clonedLessons = await dataSource
+        .getRepository(Lesson)
+        .find({ where: { moduleId: clonedModules[0].id } });
+      expect(clonedLessons).toHaveLength(1);
+      expect(clonedLessons[0].id).not.toBe(lesson.id);
+      expect(clonedLessons[0].title).toBe(lesson.title);
+      expect(clonedLessons[0].videoUrl).toBe(lesson.videoUrl);
+
+      const clonedQuizzes = await dataSource
+        .getRepository(Quiz)
+        .find({ where: { lessonId: clonedLessons[0].id } });
+      expect(clonedQuizzes).toHaveLength(1);
+      expect(clonedQuizzes[0].id).not.toBe(quiz.id);
+      expect(clonedQuizzes[0].title).toBe(quiz.title);
+
+      const clonedEnrollments = await dataSource
+        .getRepository(Enrollment)
+        .find({ where: { courseId: cloned.id } });
+      expect(clonedEnrollments).toHaveLength(0);
+
+      // Original course and its enrollment remain untouched.
+      const originalEnrollment = await dataSource
+        .getRepository(Enrollment)
+        .findOneBy({ id: enrollment.id });
+      expect(originalEnrollment).not.toBeNull();
+    });
+  });
 });

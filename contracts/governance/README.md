@@ -102,6 +102,39 @@ All vote count, quorum, and supply arithmetic in this contract uses `i128` rathe
 
 All arithmetic on these values uses checked operations (e.g. `checked_mul`, `checked_add`) and returns an explicit error instead of panicking on overflow. This guarantees that even adversarial or extreme inputs cannot cause an arithmetic panic; they surface as a contract error instead.
 
+## Quorum and Circulating Supply
+
+Quorum is calculated against **circulating supply**, not total supply. Total supply includes tokens that cannot vote — tokens locked in vesting schedules, in the liquidity pool, and in the buyback reserve — so using it as the denominator would inflate the threshold and make quorum harder to reach than intended.
+
+### Chosen Approach: `CirculatingSupply` Data Key
+
+Rather than making three cross-contract calls on every quorum check (to the vesting, liquidity pool, and buyback contracts), the token contract maintains a single `CirculatingSupply` data key:
+
+- The key is initialized to the total supply when the token is minted/initialized.
+- It is **decremented** whenever tokens are locked by any subsystem (vesting lock, liquidity pool lock, buyback reserve lock).
+- It is **incremented** whenever those tokens are unlocked or released back to circulation.
+- The governance contract reads this single value when computing quorum.
+
+This keeps the quorum calculation O(1) and avoids the governance contract needing to know about, or trust, the interfaces of every locking subsystem. The invariant maintained by the token contract is:
+
+```
+circulating_supply = total_supply - vesting_locked - pool_locked - buyback_reserve
+```
+
+### Quorum Calculation
+
+Quorum is evaluated as:
+
+```
+quorum_threshold_bps(total_votes_cast, circulating_supply)
+```
+
+where `total_votes_cast = votes_for + votes_against` and the threshold is expressed in basis points (bps) of circulating supply.
+
+### Edge Case: Fully Locked Supply
+
+If all of the total supply is locked (vesting + pool + buyback reserve = total supply), then `circulating_supply = 0`. In that case no quorum can be reached and a proposal cannot proceed; the quorum check fails explicitly rather than dividing by zero. This is the intended behaviour: when no tokens are available to vote, no proposal should be able to pass.
+
 ## Data Storage
 
 ### Proposal Records
@@ -236,6 +269,9 @@ Comprehensive test suite validates:
 - ✅ Double-execution prevention
 - ✅ Voting period validation
 - ✅ Quorum requirements
+- ✅ Quorum calculated against circulating supply (locked vesting/pool/buyback tokens excluded)
+- ✅ Fully locked supply (circulating supply = 0) prevents a proposal from proceeding
+- ✅ Snapshot tests reflect the circulating-supply quorum calculation
 
 Run tests:
 ```bash
@@ -248,6 +284,7 @@ cargo test --lib
 2. **Upgrade Finality**: Once executed, upgrade is permanent (within contract lifecycle)
 3. **No Rollback**: Contract does not auto-rollback failed upgrades (handled at deployment level)
 4. **Token Voting Power**: Voting power = current token balance (historical balance not tracked)
+5. **Circulating Supply Integrity**: Quorum relies on the token contract's `CirculatingSupply` key staying in sync with locks/unlocks; any subsystem that locks tokens must decrement it and increment it on release
 
 ## Integration
 

@@ -53,7 +53,7 @@ both overlays in the same change so staging and production never diverge.
 
 ## Files
 
-### 1. `backend-deployment.yaml`
+### 1. `base/backend-deployment.yaml`
 Main deployment configuration for the backend service.
 
 **Key Configuration:**
@@ -83,7 +83,7 @@ Main deployment configuration for the backend service.
   - Memory: 512Mi
   - CPU: 1000m
 
-### 2. `backend-service.yaml`
+### 2. `base/backend-service.yaml`
 ClusterIP service for internal communication.
 
 **Configuration:**
@@ -91,7 +91,7 @@ ClusterIP service for internal communication.
 - **Port**: 80 (HTTP)
 - **Target Port**: 3000 (backend service port)
 
-### 3. `backend-configmap.yaml`
+### 3. `base/backend-configmap.yaml`
 Non-sensitive configuration values.
 
 **Contains:**
@@ -103,7 +103,7 @@ Non-sensitive configuration values.
 - Database connection pool settings
 - Health check path configuration
 
-### 4. `backend-secret.yaml`
+### 4. `base/backend-secret.yaml`
 Sensitive data (credentials, tokens, API keys).
 
 **IMPORTANT**: This is a template. Before deploying:
@@ -111,7 +111,7 @@ Sensitive data (credentials, tokens, API keys).
 2. Use proper secret management (e.g., Sealed Secrets, External Secrets, Vault)
 3. Never commit actual secrets to version control
 
-### 5. `backend-serviceaccount.yaml`
+### 5. `base/backend-serviceaccount.yaml`
 Kubernetes ServiceAccount for RBAC (Role-Based Access Control).
 
 ## Prerequisites
@@ -125,16 +125,16 @@ Kubernetes ServiceAccount for RBAC (Role-Based Access Control).
 ## Deployment Instructions
 
 ### 1. Update Container Image
-Replace the image in `backend-deployment.yaml` with your registry:
+Replace the image in `base/backend-deployment.yaml` with your registry:
 ```yaml
 image: your-registry/scoopdope-backend:v1.0.0
 ```
 
 ### 2. Configure Secrets
-Update `backend-secret.yaml` with actual values:
+Update `base/backend-secret.yaml` with actual values:
 ```bash
 # Option A: Manual update (less secure)
-# Edit backend-secret.yaml and replace REPLACE_WITH_ACTUAL_* values
+# Edit base/backend-secret.yaml and replace REPLACE_WITH_ACTUAL_* values
 
 # Option B: Using kubectl (recommended)
 kubectl create secret generic scoopdope-backend-secrets \
@@ -146,19 +146,19 @@ kubectl create secret generic scoopdope-backend-secrets \
 ### 3. Deploy Resources
 ```bash
 # Deploy ServiceAccount
-kubectl apply -f backend-serviceaccount.yaml
+kubectl apply -f base/backend-serviceaccount.yaml
 
 # Deploy ConfigMap
-kubectl apply -f backend-configmap.yaml
+kubectl apply -f base/backend-configmap.yaml
 
 # Deploy Secret (if using kubectl method)
-kubectl apply -f backend-secret.yaml
+kubectl apply -f base/backend-secret.yaml
 
 # Deploy Service
-kubectl apply -f backend-service.yaml
+kubectl apply -f base/backend-service.yaml
 
 # Deploy Application
-kubectl apply -f backend-deployment.yaml
+kubectl apply -f base/backend-deployment.yaml
 ```
 
 ### 4. Verify Deployment
@@ -256,10 +256,10 @@ Key environment variables configured via ConfigMap and Secret:
 
 ### Horizontal Pod Autoscaling (HPA)
 
-Automatic horizontal scaling is configured via the `backend-hpa.yaml` manifest, which is included in `kustomization.yaml` and targets the `scoopdope-backend` Deployment.
+Automatic horizontal scaling is configured via the `base/backend-hpa.yaml` manifest, which is included in `base/kustomization.yaml` and targets the `scoopdope-backend` Deployment.
 
 **Configuration:**
-- **Manifest**: `backend-hpa.yaml` (`autoscaling/v2` HorizontalPodAutoscaler named `scoopdope-backend-hpa`)
+- **Manifest**: `base/backend-hpa.yaml` (`autoscaling/v2` HorizontalPodAutoscaler named `scoopdope-backend`)
 - **Scale Target**: `scoopdope-backend` Deployment
 - **Min Replicas**: 2 (ensures high availability)
 - **Max Replicas**: 10
@@ -271,7 +271,7 @@ Automatic horizontal scaling is configured via the `backend-hpa.yaml` manifest, 
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:
-  name: scoopdope-backend-hpa
+  name: scoopdope-backend
 spec:
   scaleTargetRef:
     apiVersion: apps/v1
@@ -294,23 +294,38 @@ spec:
         averageUtilization: 80
 ```
 
-**Expected Scaling Behavior:**
-- Under normal load, the backend runs at the minimum of 2 replicas.
-- When average CPU utilization exceeds 70% or average memory utilization exceeds 80%, the HPA adds pods (up to 10) to absorb the traffic spike.
-- As load subsides and utilization drops below the thresholds, the HPA scales back down toward 2 replicas.
-- Scaling decisions are based on the resource requests defined in `backend-deployment.yaml`, so keep requests accurate — utilization is measured relative to requests, not limits.
+**Per environment** (`overlays/<env>`; the HPA owns the replica count, so the Deployment does not set one):
 
-**Note:** The HPA requires the `metrics-server` add-on to be installed in the cluster.
+| Environment | Min | Max | Metrics |
+|---|---|---|---|
+| dev | 1 | 3 | CPU, memory |
+| staging | 2 | 5 | CPU, memory |
+| prod | 5 | 10 | CPU, memory, `http_requests_per_second` (100 per pod) |
+
+**Expected Scaling Behavior:**
+- **Scale up**: as soon as any metric exceeds its target, the HPA doubles the pods or adds 2 per minute, whichever is more, up to the maximum.
+- **Scale down**: after 5 minutes of consistently lower load, it removes 1 pod per minute down to the minimum.
+- Utilization is measured relative to the resource *requests* in `base/backend-deployment.yaml` (and overlay patches), not limits.
+- Prod requires each pod on its own node, so it needs at least as many schedulable nodes as replicas. Pods stuck in `Pending` during a spike mean the node pool must grow.
+
+**Prerequisites:** `metrics-server` in every cluster. Prod also needs the Prometheus Adapter:
+```bash
+helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+helm upgrade --install prometheus-adapter prometheus-community/prometheus-adapter \
+  -n monitoring -f prometheus-adapter-values.yaml
+kubectl get --raw "/apis/custom.metrics.k8s.io/v1beta1/namespaces/production/pods/*/http_requests_per_second"
+```
+If the custom metric is unavailable, the HPA still scales up on CPU and memory but will not scale down.
 
 **Verify HPA status:**
 ```bash
-kubectl get hpa scoopdope-backend-hpa
-kubectl describe hpa scoopdope-backend-hpa
+kubectl get hpa scoopdope-backend
+kubectl describe hpa scoopdope-backend
 ```
 
 **Load testing:** During a load test, watch the replica count increase:
 ```bash
-kubectl get hpa scoopdope-backend-hpa -w
+kubectl get hpa scoopdope-backend -w
 kubectl get pods -l app=scoopdope-backend -w
 ```
 

@@ -1,6 +1,6 @@
 #![no_std]
 use soroban_sdk::{
-    contract, contractimpl, contracttype, symbol_short, Address, Env, String, Symbol,
+    contract, contractimpl, contracttype, symbol_short, Address, Env, String, Symbol, Vec,
 };
 
 // =============================================================================
@@ -63,6 +63,9 @@ pub struct RevocationRecord {
 const MINT: Symbol = symbol_short!("mint");
 const REVOKE: Symbol = symbol_short!("revoke");
 const TTL_EXT: Symbol = symbol_short!("ttl_ext");
+
+/// Maximum number of certificates revocable in one `batch_revoke` call.
+const MAX_BATCH_REVOKE: u32 = 100;
 
 // =============================================================================
 // Contract
@@ -290,6 +293,44 @@ impl CertificateContract {
         admin.require_auth();
         let stored_admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
         assert!(admin == stored_admin, "Only admin can revoke");
+        Self::revoke_one(&env, cert_id, reason);
+
+        #[cfg(test)]
+        Self::assert_invariants(&env);
+    }
+
+    /// Revokes up to [`MAX_BATCH_REVOKE`] certificates in a single transaction.
+    ///
+    /// The batch is atomic: if any id cannot be revoked, none are.
+    ///
+    /// # Parameters
+    /// - `admin`: Administrator address authorizing the revocation.
+    /// - `ids`: Ids of the certificates to revoke.
+    /// - `reason`: Human-readable reason recorded for every certificate.
+    ///
+    /// # Panics
+    /// Panics if `admin` is not the stored administrator, if more than
+    /// [`MAX_BATCH_REVOKE`] ids are given, or if any certificate does not exist, has
+    /// already been revoked, or is listed twice.
+    pub fn batch_revoke(env: Env, admin: Address, ids: Vec<u64>, reason: String) {
+        admin.require_auth();
+        let stored_admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
+        assert!(admin == stored_admin, "Only admin can revoke");
+        assert!(
+            ids.len() <= MAX_BATCH_REVOKE,
+            "Batch size exceeds maximum of 100"
+        );
+
+        for id in ids.iter() {
+            Self::revoke_one(&env, id, reason.clone());
+        }
+
+        #[cfg(test)]
+        Self::assert_invariants(&env);
+    }
+
+    /// Writes the revocation of one certificate. Callers must authorize the admin first.
+    fn revoke_one(env: &Env, cert_id: u64, reason: String) {
         assert!(
             env.storage()
                 .persistent()
@@ -318,9 +359,6 @@ impl CertificateContract {
 
         env.events()
             .publish((REVOKE, symbol_short!("cert_id")), (cert_id, reason));
-
-        #[cfg(test)]
-        Self::assert_invariants(&env);
     }
 
     /// Checks whether a certificate has been revoked.
@@ -427,8 +465,8 @@ impl CertificateContract {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use soroban_sdk::testutils::Address as _;
-    use soroban_sdk::{symbol_short, Env};
+    use soroban_sdk::testutils::{Address as _, Events as _};
+    use soroban_sdk::{symbol_short, Env, IntoVal};
 
     fn setup() -> (Env, CertificateContractClient<'static>, Address) {
         let env = Env::default();
@@ -603,6 +641,61 @@ mod tests {
         let id = client.mint_certificate(&admin, &owner, &course, &url);
         client.revoke_certificate(&admin, &id, &reason);
         client.revoke_certificate(&admin, &id, &reason);
+    }
+
+    #[test]
+    fn test_batch_revoke() {
+        let (env, client, admin) = setup();
+        let owner = Address::generate(&env);
+        let course = symbol_short!("RUST101");
+        let url = String::from_str(&env, "https://example.com/cert");
+        let reason = String::from_str(&env, "Course delisted");
+
+        let mut ids = Vec::new(&env);
+        for _ in 0..3 {
+            ids.push_back(client.mint_certificate(&admin, &owner, &course, &url));
+        }
+        let untouched = client.mint_certificate(&admin, &owner, &course, &url);
+
+        client.batch_revoke(&admin, &ids, &reason);
+
+        let mut expected = Vec::new(&env);
+        for id in ids.iter() {
+            expected.push_back((
+                client.address.clone(),
+                (REVOKE, symbol_short!("cert_id")).into_val(&env),
+                (id, reason.clone()).into_val(&env),
+            ));
+        }
+        let events = env.events().all();
+        assert_eq!(events.slice(events.len() - 3..), expected);
+
+        for id in ids.iter() {
+            assert!(client.is_revoked(&id));
+            assert_eq!(client.get_revocation(&id).unwrap().reason, reason);
+        }
+        assert!(client.is_valid(&untouched));
+    }
+
+    #[test]
+    #[should_panic(expected = "Only admin can revoke")]
+    fn test_batch_revoke_non_admin_panics() {
+        let (env, client, _) = setup();
+        let rando = Address::generate(&env);
+        let reason = String::from_str(&env, "Test");
+        client.batch_revoke(&rando, &Vec::new(&env), &reason);
+    }
+
+    #[test]
+    #[should_panic(expected = "Batch size exceeds maximum of 100")]
+    fn test_batch_revoke_over_limit_panics() {
+        let (env, client, admin) = setup();
+        let reason = String::from_str(&env, "Test");
+        let mut ids = Vec::new(&env);
+        for id in 1..=101_u64 {
+            ids.push_back(id);
+        }
+        client.batch_revoke(&admin, &ids, &reason);
     }
 
     #[test]

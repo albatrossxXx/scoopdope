@@ -11,6 +11,7 @@ permissions:
   contents: write
   pull-requests: write
 
+jobs:
   lint:
     runs-on: ubuntu-latest
     permissions:
@@ -227,3 +228,64 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  sbom:
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install cargo-cyclonedx and cargo-deny
+        run: |
+          cargo install cargo-cyclonedx --locked
+          cargo install cargo-deny --locked
+
+      - name: Generate SBOM (npm)
+        uses: anchore/sbom-action@v0
+        with:
+          format: cyclonedx-json
+          output-file: sbom-npm.json
+
+      - name: Generate SBOM (Cargo)
+        run: cargo cyclonedx --format json --output sbom-cargo.json
+
+      - name: Audit Cargo dependencies against advisories
+        run: cargo deny check advisories
+
+      - name: Attest SBOM (npm)
+        uses: actions/attest-sbom@v1
+        with:
+          subject-path: 'dist/'
+          sbom-path: sbom-npm.json
+
+      - name: Attest SBOM (Cargo)
+        uses: actions/attest-sbom@v1
+        with:
+          subject-path: 'dist/'
+          sbom-path: sbom-cargo.json
+
+      - name: Upload SBOMs to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ needs.release-please.outputs.tag_name }}
+        run: |
+          gh release upload "$TAG_NAME" sbom-npm.json sbom-cargo.json \
+            --repo "${{ github.repository }}" \
+            --clobber

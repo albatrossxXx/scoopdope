@@ -4,16 +4,12 @@ kind: Kustomization
 namespace: default
 
 resources:
-  - ../../
+  - ../../base
 
 namePrefix: dev-
 
 commonLabels:
   environment: development
-
-replicas:
-  - name: dev-scoopdope-backend
-    count: 1
 
 patchesStrategicMerge:
   - deployment-patch.yaml
@@ -21,7 +17,7 @@ patchesStrategicMerge:
 patches:
   - target:
       kind: HorizontalPodAutoscaler
-      name: scoopdope-backend-hpa
+      name: scoopdope-backend
     patch: |-
       - op: replace
         path: /spec/minReplicas

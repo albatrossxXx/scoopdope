@@ -21,6 +21,7 @@ import { ApiKey } from './api-key.entity';
 import { AccountUnlockToken } from './account-unlock-token.entity';
 import { IpFailureTracker } from './ip-failure-tracker.service';
 import { EncryptionService } from '../common/encryption.service';
+import { MfaEncryptionService } from './mfa-encryption.service';
 import { ApiKeyStrategy } from './api-key.strategy';
 import { ApiKeyAuthGuard } from './api-key-auth.guard';
 import { AuditModule } from '../audit/audit.module';
@@ -58,6 +59,7 @@ import { UserDeactivationModule } from '../user-deactivation/user-deactivation.m
     TokenService,
     SessionService,
     MfaService,
+    MfaEncryptionService,
     OAuthService,
     StellarAuthService,
     JwtStrategy,

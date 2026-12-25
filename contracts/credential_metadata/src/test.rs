@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use super::*;
-use soroban_sdk::{testutils::Address as _, vec, Address, Env, String as SorobanString};
+use soroban_sdk::{testutils::Address as _, vec, Address, Env, Map, String as SorobanString, Symbol};
 
 fn setup_contract() -> (Env, CredentialMetadataContractClient<'static>, Address) {
     let env = Env::default();
@@ -11,6 +11,16 @@ fn setup_contract() -> (Env, CredentialMetadataContractClient<'static>, Address)
     let admin = Address::generate(&env);
     client.initialize(&admin);
     (env, client, admin)
+}
+
+fn valid_metadata(env: &Env) -> Map<Symbol, String> {
+    let mut metadata = Map::new(env);
+    metadata.set(Symbol::new(env, "context"), SorobanString::from_slice(env, "https://www.w3.org/2018/credentials/v1"));
+    metadata.set(Symbol::new(env, "type"), SorobanString::from_slice(env, "VerifiableCredential"));
+    metadata.set(Symbol::new(env, "issuer"), SorobanString::from_slice(env, "did:example:issuer"));
+    metadata.set(Symbol::new(env, "issuance_date"), SorobanString::from_slice(env, "1700000000"));
+    metadata.set(Symbol::new(env, "subject_id"), SorobanString::from_slice(env, "did:example:subject"));
+    metadata
 }
 
 #[test]
@@ -190,4 +200,83 @@ fn metadata_immutability_is_enforced() {
 
     // Using update_metadata is the correct way to modify (if authorized)
     // Direct store_metadata with same ID should not work (tested in other test)
+}
+
+#[test]
+fn store_metadata_succeeds_with_all_required_fields() {
+    let (env, client, admin) = setup_contract();
+    let student = Address::generate(&env);
+    let metadata = valid_metadata(&env);
+
+    let credential_id = client.store_metadata(&admin, &student, &metadata);
+    assert_eq!(credential_id, 1, "Credential should be stored with valid metadata");
+}
+
+#[test]
+#[should_panic(expected = "Missing required metadata field")]
+fn store_metadata_panics_when_context_missing() {
+    let (env, client, admin) = setup_contract();
+    let student = Address::generate(&env);
+    let mut metadata = valid_metadata(&env);
+    metadata.remove(Symbol::new(&env, "context"));
+
+    client.store_metadata(&admin, &student, &metadata);
+}
+
+#[test]
+#[should_panic(expected = "Missing required metadata field")]
+fn store_metadata_panics_when_type_missing() {
+    let (env, client, admin) = setup_contract();
+    let student = Address::generate(&env);
+    let mut metadata = valid_metadata(&env);
+    metadata.remove(Symbol::new(&env, "type"));
+
+    client.store_metadata(&admin, &student, &metadata);
+}
+
+#[test]
+#[should_panic(expected = "Missing required metadata field")]
+fn store_metadata_panics_when_issuer_missing() {
+    let (env, client, admin) = setup_contract();
+    let student = Address::generate(&env);
+    let mut metadata = valid_metadata(&env);
+    metadata.remove(Symbol::new(&env, "issuer"));
+
+    client.store_metadata(&admin, &student, &metadata);
+}
+
+#[test]
+#[should_panic(expected = "Missing required metadata field")]
+fn store_metadata_panics_when_issuance_date_missing() {
+    let (env, client, admin) = setup_contract();
+    let student = Address::generate(&env);
+    let mut metadata = valid_metadata(&env);
+    metadata.remove(Symbol::new(&env, "issuance_date"));
+
+    client.store_metadata(&admin, &student, &metadata);
+}
+
+#[test]
+#[should_panic(expected = "Missing required metadata field")]
+fn store_metadata_panics_when_subject_id_missing() {
+    let (env, client, admin) = setup_contract();
+    let student = Address::generate(&env);
+    let mut metadata = valid_metadata(&env);
+    metadata.remove(Symbol::new(&env, "subject_id"));
+
+    client.store_metadata(&admin, &student, &metadata);
+}
+
+#[test]
+#[should_panic(expected = "Invalid issuance_date")]
+fn store_metadata_panics_when_issuance_date_not_unix_timestamp() {
+    let (env, client, admin) = setup_contract();
+    let student = Address::generate(&env);
+    let mut metadata = valid_metadata(&env);
+    metadata.set(
+        Symbol::new(&env, "issuance_date"),
+        SorobanString::from_slice(&env, "not-a-timestamp"),
+    );
+
+    client.store_metadata(&admin, &student, &metadata);
 }

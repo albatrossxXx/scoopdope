@@ -1,0 +1,148 @@
+openapi: 3.0.3
+info:
+  title: API
+  version: 1.0.0
+paths:
+  /api/v1/courses:
+    get:
+      summary: List courses
+      description: >
+        Cursor-based (keyset) pagination over courses ordered by
+        (created_at DESC, id DESC). The `page` and `offset` parameters are
+        deprecated and will be removed after a 90-day sunset period; use
+        `cursor` instead.
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          description: Maximum number of items to return.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: cursor
+          in: query
+          required: false
+          description: >
+            Opaque base64-encoded token representing the last seen
+            (created_at, id) tuple. Pass the `nextCursor` value from the
+            previous response to fetch the next page. An invalid cursor
+            returns HTTP 400.
+          schema:
+            type: string
+        - name: page
+          in: query
+          required: false
+          deprecated: true
+          description: >
+            Deprecated (sunset in 90 days). Use `cursor` instead.
+          schema:
+            type: integer
+            minimum: 1
+        - name: offset
+          in: query
+          required: false
+          deprecated: true
+          description: >
+            Deprecated (sunset in 90 days). Use `cursor` instead.
+          schema:
+            type: integer
+            minimum: 0
+      responses:
+        '200':
+          description: A page of courses.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CursorPage'
+        '400':
+          description: Invalid cursor or query parameters.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/v1/enrollments:
+    get:
+      summary: List enrollments
+      description: >
+        Cursor-based (keyset) pagination over enrollments ordered by
+        (created_at DESC, id DESC). The `page` and `offset` parameters are
+        deprecated and will be removed after a 90-day sunset period; use
+        `cursor` instead.
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          description: Maximum number of items to return.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: cursor
+          in: query
+          required: false
+          description: >
+            Opaque base64-encoded token representing the last seen
+            (created_at, id) tuple. Pass the `nextCursor` value from the
+            previous response to fetch the next page. An invalid cursor
+            returns HTTP 400.
+          schema:
+            type: string
+        - name: page
+          in: query
+          required: false
+          deprecated: true
+          description: >
+            Deprecated (sunset in 90 days). Use `cursor` instead.
+          schema:
+            type: integer
+            minimum: 1
+        - name: offset
+          in: query
+          required: false
+          deprecated: true
+          description: >
+            Deprecated (sunset in 90 days). Use `cursor` instead.
+          schema:
+            type: integer
+            minimum: 0
+      responses:
+        '200':
+          description: A page of enrollments.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CursorPage'
+        '400':
+          description: Invalid cursor or query parameters.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+components:
+  schemas:
+    CursorPage:
+      type: object
+      required:
+        - data
+        - nextCursor
+      properties:
+        data:
+          type: array
+          items:
+            type: object
+        nextCursor:
+          type: string
+          nullable: true
+          description: >
+            Cursor token for the next page, or null when there are no more
+            results.
+    Error:
+      type: object
+      required:
+        - message
+      properties:
+        message:
+          type: string

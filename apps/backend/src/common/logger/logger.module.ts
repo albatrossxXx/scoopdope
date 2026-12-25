@@ -3,6 +3,7 @@ import { WinstonModule } from 'nest-winston';
 import { ConfigService } from '@nestjs/config';
 import * as winston from 'winston';
 import { getRequestId } from '../request-context';
+import { redactSecretsFormat } from './redact-secrets.format';
 
 /** Custom Winston format that injects the active X-Request-ID into every log entry. */
 const requestIdFormat = winston.format((info) => {
@@ -29,7 +30,8 @@ const requestIdFormat = winston.format((info) => {
                 requestIdFormat(),
                 winston.format.timestamp(),
                 winston.format.errors({ stack: true }),
-                winston.format.json()
+                winston.format.json(),
+                redactSecretsFormat()
               )
             : winston.format.combine(
                 requestIdFormat(),
@@ -41,7 +43,8 @@ const requestIdFormat = winston.format((info) => {
                   const reqIdStr = requestId ? ` [req:${requestId}]` : '';
                   const metaStr = Object.keys(meta).length ? ` ${JSON.stringify(meta)}` : '';
                   return `${timestamp} ${level}: ${contextStr}${message}${reqIdStr}${metaStr}`;
-                })
+                }),
+                redactSecretsFormat()
               );
 
         return {

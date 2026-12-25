@@ -11,6 +11,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, Not, IsNull, In, MoreThanOrEqual } from 'typeorm';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { OnEvent } from '@nestjs/event-emitter';
 import { Certificate } from './certificate.entity';
 import { Enrollment } from '../enrollments/enrollment.entity';
@@ -65,6 +66,7 @@ export class CertificatesService {
     private stellarService: StellarService,
     private readonly configService: ConfigService = new ConfigService(),
     private readonly jobsService: JobsService = new JobsService(),
+    private readonly eventEmitter: EventEmitter2 = new EventEmitter2(),
   ) {}
 
   // ── Event-driven trigger ──────────────────────────────────────────────────
@@ -348,7 +350,17 @@ export class CertificatesService {
         `User ${userId} has no stellarPublicKey — certificate stored off-chain only`,
       );
       certificate.status = 'minted';
-      return this.certificatesRepository.save(certificate);
+      const savedOffChain = await this.certificatesRepository.save(certificate);
+      this.emitCertificateEvent('certificate.issued', {
+        certificateId: savedOffChain.id,
+        userId,
+        courseId,
+        certificateHash,
+        recipientPublicKey: null,
+        transactionHash: null,
+        onChain: false,
+      });
+      return savedOffChain;
     }
 
     try {
@@ -365,6 +377,16 @@ export class CertificatesService {
       this.logger.log(
         `Certificate minted on-chain — user=${userId} course=${courseId} tx=${txHash}`,
       );
+
+      this.emitCertificateEvent('certificate.issued', {
+        certificateId: certificate.id,
+        userId,
+        courseId,
+        certificateHash,
+        recipientPublicKey,
+        transactionHash: txHash,
+        onChain: true,
+      });
     } catch (error: unknown) {
       const errorMessage = redactErrorMessage(error);
       this.logger.error(
@@ -626,6 +648,33 @@ export class CertificatesService {
     );
 
     return lessons.every((lesson) => completedLessonIds.has(lesson.id));
+  }
+
+  /**
+   * Emits a domain event describing the outcome of a certificate issuance so
+   * observers (e.g. the E2E suite) can confirm the certificate contract was
+   * invoked without reaching into private state. Emission failures are logged
+   * and never break issuance.
+   */
+  private emitCertificateEvent(
+    event: string,
+    payload: {
+      certificateId: string;
+      userId: string;
+      courseId: string;
+      certificateHash: string;
+      recipientPublicKey: string | null;
+      transactionHash: string | null;
+      onChain: boolean;
+    },
+  ): void {
+    try {
+      this.eventEmitter.emit(event, payload);
+    } catch (err: unknown) {
+      this.logger.warn(
+        `Failed to emit ${event} for certificate=${payload.certificateId}: ${redactErrorMessage(err)}`,
+      );
+    }
   }
 
   private toCertificateResponse(certificate: Certificate): Certificate & {

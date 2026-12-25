@@ -4,16 +4,12 @@ kind: Kustomization
 namespace: production
 
 resources:
-  - ../../
+  - ../../base
 
 namePrefix: prod-
 
 commonLabels:
   environment: production
-
-replicas:
-  - name: prod-scoopdope-backend
-    count: 5
 
 patchesStrategicMerge:
   - deployment-patch.yaml

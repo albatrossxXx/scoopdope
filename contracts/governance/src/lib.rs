@@ -45,25 +45,29 @@ pub enum DataKey {
 const BPS_DENOMINATOR: i128 = 10_000;
 
 /// Computes the quorum threshold in basis points:
-/// `total_votes_cast * 10_000 / total_supply`.
+/// `total_votes_cast * 10_000 / circulating_supply`.
+///
+/// The denominator is the circulating supply (total supply minus tokens locked
+/// in vesting, the liquidity pool, and the buyback reserve), since locked
+/// tokens cannot participate in voting.
 ///
 /// Uses checked i128 arithmetic so that large voter sets cannot overflow.
 ///
 /// # Parameters
 /// - `total_votes_cast`: total number of votes cast (for + against).
-/// - `total_supply`: total token supply used as the quorum denominator.
+/// - `circulating_supply`: circulating token supply used as the quorum denominator.
 ///
 /// # Returns
 /// The turnout expressed in basis points (10_000 == 100%).
 ///
 /// # Panics
-/// Panics if `total_supply` is zero or if the arithmetic overflows.
-pub fn quorum_threshold_bps(total_votes_cast: i128, total_supply: i128) -> i128 {
-    assert!(total_supply > 0, "Total supply is zero");
+/// Panics if `circulating_supply` is zero or if the arithmetic overflows.
+pub fn quorum_threshold_bps(total_votes_cast: i128, circulating_supply: i128) -> i128 {
+    assert!(circulating_supply > 0, "Circulating supply is zero");
     total_votes_cast
         .checked_mul(BPS_DENOMINATOR)
         .expect("Quorum calculation overflow")
-        .checked_div(total_supply)
+        .checked_div(circulating_supply)
         .expect("Quorum division overflow")
 }
 
@@ -436,12 +440,15 @@ impl GovernanceContract {
             .instance()
             .get(&DataKey::TokenContract)
             .unwrap();
-        let total_supply: i128 = env.invoke_contract(
+        // Quorum is measured against circulating supply (total supply minus
+        // tokens locked in vesting, the liquidity pool, and the buyback
+        // reserve), because locked tokens cannot vote.
+        let circulating_supply: i128 = env.invoke_contract(
             &token_contract,
-            &symbol_short!("total_supply"),
+            &symbol_short!("circ_sup"),
             soroban_sdk::vec![&env],
         );
-        assert!(total_supply > 0, "Total supply is zero");
+        assert!(circulating_supply > 0, "Circulating supply is zero");
 
         let quorum_bps: i128 = env
             .storage()
@@ -449,7 +456,7 @@ impl GovernanceContract {
             .get(&DataKey::QuorumBps)
             .unwrap_or(1000);
 
-        let quorum_threshold = quorum_threshold_bps(total_votes_cast, total_supply);
+        let quorum_threshold = quorum_threshold_bps(total_votes_cast, circulating_supply);
         assert!(quorum_threshold >= quorum_bps, "Insufficient quorum");
 
         proposal.executed = true;
@@ -1134,6 +1141,14 @@ mod tests {
             1_000_000_000_000_000
         }
 
+        /// Returns a fixed circulating supply for quorum calculations.
+        ///
+        /// # Returns
+        /// A constant circulating supply of `1_000_000_000_000_000`.
+        pub fn circ_sup(env: Env) -> i128 {
+            1_000_000_000_000_000
+        }
+
         /// Returns a fixed zero balance for any address.
         ///
         /// # Parameters
@@ -1141,6 +1156,24 @@ mod tests {
         ///
         /// # Returns
         /// Always `0`.
+        pub fn balance(env: Env, _addr: Address) -> i128 {
+            0
+        }
+    }
+
+    /// Mock token whose entire supply is locked (circulating supply == 0).
+    #[contract]
+    pub struct FullyLockedTokenContract;
+
+    #[contractimpl]
+    impl FullyLockedTokenContract {
+        pub fn total_supply(env: Env) -> i128 {
+            1_000_000_000_000_000
+        }
+
+        pub fn circ_sup(env: Env) -> i128 {
+            0
+        }
         pub fn balance(env: Env, _addr: Address) -> i128 {
             0
         }
@@ -1249,6 +1282,94 @@ mod tests {
     #[should_panic(expected = "Quorum calculation overflow")]
     fn test_quorum_threshold_bps_overflow_panics() {
         quorum_threshold_bps(i128::MAX, 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "Circulating supply is zero")]
+    fn test_quorum_threshold_bps_zero_circulating_panics() {
+        quorum_threshold_bps(100, 0);
+    }
+
+    #[test]
+    fn test_quorum_uses_circulating_supply_not_total_supply() {
+        // Total supply is 1e15 but only 1e14 is circulating. 2e13 votes is 20%
+        // of circulating supply (>= 10% quorum) but only 2% of total supply.
+        let env = Env::default();
+        env.mock_all_auths();
+        let token_id = env.register_contract(None, MockTokenContract);
+        let gov_id = env.register_contract(None, GovernanceContract);
+        let client = GovernanceContractClient::new(&env, &gov_id);
+        let admin = Address::generate(&env);
+        client.initialize(&admin, &token_id, &50u32, &1000i128);
+
+        let proposal = ProposalRecord {
+            id: 1,
+            proposer: admin.clone(),
+            title: String::from_str(&env, "Circulating"),
+            description: String::from_str(&env, "Quorum uses circulating supply"),
+            voting_end_ledger: env.ledger().sequence(),
+            votes_for: 200_000_000_000_000,
+            votes_against: 0,
+            executed: false,
+            created_at: env.ledger().timestamp(),
+        };
+        env.storage().persistent().set(&DataKey::Proposal(1), &proposal);
+        env.storage().instance().set(&DataKey::NextProposalId, &2u64);
+
+        env.ledger().set(soroban_sdk::testutils::LedgerInfo {
+            sequence_number: env.ledger().sequence() + 1,
+            timestamp: (env.ledger().sequence() + 1) as u64 * 5,
+            protocol_version: 21,
+            network_id: Default::default(),
+            base_reserve: 10,
+            min_temp_entry_ttl: 1000,
+            min_persistent_entry_ttl: 1000,
+            max_entry_ttl: 100_000,
+        });
+
+        client.execute_proposal(&1);
+
+        let executed = client.get_proposal(&1).unwrap();
+        assert!(executed.executed);
+    }
+
+    #[test]
+    #[should_panic(expected = "Circulating supply is zero")]
+    fn test_execute_proposal_fails_when_all_supply_locked() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let token_id = env.register_contract(None, FullyLockedTokenContract);
+        let gov_id = env.register_contract(None, GovernanceContract);
+        let client = GovernanceContractClient::new(&env, &gov_id);
+        let admin = Address::generate(&env);
+        client.initialize(&admin, &token_id, &50u32, &1000i128);
+
+        let proposal = ProposalRecord {
+            id: 1,
+            proposer: admin.clone(),
+            title: String::from_str(&env, "Locked"),
+            description: String::from_str(&env, "All supply locked"),
+            voting_end_ledger: env.ledger().sequence(),
+            votes_for: 1_000_000_000_000_000,
+            votes_against: 0,
+            executed: false,
+            created_at: env.ledger().timestamp(),
+        };
+        env.storage().persistent().set(&DataKey::Proposal(1), &proposal);
+        env.storage().instance().set(&DataKey::NextProposalId, &2u64);
+
+        env.ledger().set(soroban_sdk::testutils::LedgerInfo {
+            sequence_number: env.ledger().sequence() + 1,
+            timestamp: (env.ledger().sequence() + 1) as u64 * 5,
+            protocol_version: 21,
+            network_id: Default::default(),
+            base_reserve: 10,
+            min_temp_entry_ttl: 1000,
+            min_persistent_entry_ttl: 1000,
+            max_entry_ttl: 100_000,
+        });
+
+        client.execute_proposal(&1);
     }
 
     #[test]

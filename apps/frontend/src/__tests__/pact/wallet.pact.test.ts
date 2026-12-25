@@ -47,14 +47,41 @@ describe('Wallet API Contract Tests', () => {
         .willRespondWith(404, {
           body: like({
             statusCode: 404,
+            code: string('account_not_found'),
             message: 'Account not found',
           }),
         })
         .executeTest(async () => {
           try {
             await client.get(`/v1/stellar/balance/${unknownKey}`);
+            throw new Error('Expected request to fail with 404');
           } catch (error: any) {
             expect(error.response.status).toBe(404);
+            expect(error.response.data.code).toBe('account_not_found');
+          }
+        });
+    });
+
+    it('should return 503 when the Stellar RPC is unreachable', async () => {
+      await pact
+        .addInteraction()
+        .given('stellar rpc is down')
+        .uponReceiving('a request to get balance when stellar rpc is down')
+        .withRequest('GET', `/v1/stellar/balance/${PUBLIC_KEY}`)
+        .willRespondWith(503, {
+          body: like({
+            statusCode: 503,
+            code: string('stellar_unavailable'),
+            message: 'Stellar network unavailable',
+          }),
+        })
+        .executeTest(async () => {
+          try {
+            await client.get(`/v1/stellar/balance/${PUBLIC_KEY}`);
+            throw new Error('Expected request to fail with 503');
+          } catch (error: any) {
+            expect(error.response.status).toBe(503);
+            expect(error.response.data.code).toBe('stellar_unavailable');
           }
         });
     });

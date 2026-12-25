@@ -2,7 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { MfaService } from './mfa.service';
 import { UsersService } from '../users/users.service';
-import { EncryptionService } from '../common/encryption.service';
+import { MfaEncryptionService } from './mfa-encryption.service';
 import { AuditService } from '../audit/audit.service';
 import { AuditAction } from '../audit/audit-log.entity';
 import * as crypto from 'crypto';
@@ -60,7 +60,7 @@ describe('MfaService', () => {
       providers: [
         MfaService,
         { provide: UsersService, useValue: mockUsersService },
-        { provide: EncryptionService, useValue: mockEncryptionService },
+        { provide: MfaEncryptionService, useValue: mockEncryptionService },
         { provide: AuditService, useValue: mockAuditService },
       ],
     }).compile();

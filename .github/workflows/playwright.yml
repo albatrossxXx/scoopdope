@@ -274,3 +274,125 @@ jobs:
           name: visual-regression-report
           path: apps/frontend/playwright-report-visual/
           retention-days: 14
+
+  accessibility:
+    name: Accessibility Audit (axe-core)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [lint, test, build]
+
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: Scoopdope_test
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+
+      redis:
+        image: redis:7
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 6379:6379
+
+    env:
+      # Backend
+      NODE_ENV: test
+      DATABASE_HOST: localhost
+      DATABASE_PORT: 5432
+      DATABASE_USER: postgres
+      DATABASE_PASSWORD: postgres
+      DATABASE_NAME: Scoopdope_test
+      REDIS_URL: redis://localhost:6379
+      JWT_SECRET: ci-test-secret
+      STELLAR_HORIZON_URL: https://horizon-testnet.stellar.org
+      # Frontend
+      NEXT_PUBLIC_API_URL: http://localhost:3000
+      PLAYWRIGHT_BASE_URL: http://localhost:3001
+      # Accessibility report output
+      A11Y_REPORT_DIR: accessibility-report
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: |
+            apps/backend/package-lock.json
+            apps/frontend/package-lock.json
+
+      # ── Backend ──────────────────────────────────────────────────────────────
+      - name: Install backend deps
+        run: npm ci
+        working-directory: apps/backend
+
+      - name: Build backend
+        run: npm run build
+        working-directory: apps/backend
+
+      - name: Run migrations
+        run: npm run migration:run
+        working-directory: apps/backend
+
+      - name: Start backend
+        run: npm run start:prod &
+        working-directory: apps/backend
+
+      # ── Frontend ─────────────────────────────────────────────────────────────
+      - name: Install frontend deps
+        run: npm ci
+        working-directory: apps/frontend
+
+      - name: Build frontend
+        run: npm run build
+        working-directory: apps/frontend
+
+      - name: Start frontend
+        run: npm run start -- --port 3001 &
+        working-directory: apps/frontend
+
+      - name: Wait for services
+        run: |
+          npx wait-on http://localhost:3000/health http://localhost:3001 --timeout 60000
+
+      # ── Accessibility audit ──────────────────────────────────────────────────
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps chromium
+        working-directory: apps/frontend
+
+      - name: Run accessibility audit (axe-core, WCAG 2.1 AA)
+        id: a11y
+        run: npm run test:a11y:ci
+        working-directory: apps/frontend
+
+      - name: Write accessibility summary to CI step summary
+        if: always()
+        run: |
+          REPORT="apps/frontend/${A11Y_REPORT_DIR}/summary.md"
+          if [ -f "$REPORT" ]; then
+            cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "## Accessibility Audit" >> "$GITHUB_STEP_SUMMARY"
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "No accessibility summary was generated (the audit may have failed before producing a report)." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload accessibility report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: accessibility-report
+          path: apps/frontend/${{ env.A11Y_REPORT_DIR }}/
+          retention-days: 14

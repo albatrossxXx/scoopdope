@@ -20,6 +20,7 @@ const config = {
   mutate: [
     'apps/backend/src/auth/**/*.ts',
     'apps/backend/src/payments/**/*.ts',
+    'apps/backend/src/enrollments/**/*.ts',
     'apps/backend/src/certificates/**/*.ts',
     'apps/backend/src/waitlist/**/*.ts',
     '!apps/backend/src/**/*.spec.ts',
@@ -35,10 +36,15 @@ const config = {
     '!apps/backend/src/**/types.ts',
   ],
   thresholds: {
-    high: 80,
-    medium: 70,
-    low: 50,
-    break: 70,
+    high: 90,
+    low: 80,
+    break: 80,
+  },
+  // Stricter per-module thresholds for high-risk modules (auth, payments).
+  // Enforced via the mutation:check script which validates the JSON report.
+  moduleThresholds: {
+    'apps/backend/src/auth': 85,
+    'apps/backend/src/payments': 85,
   },
   timeoutMS: 5000,
   timeoutFactor: 1.25,

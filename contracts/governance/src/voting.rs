@@ -22,6 +22,7 @@ pub enum GovernanceKey {
     Delegate(Address),
     NextProposalId,
     TotalSupply,
+    CirculatingSupply,
     QuorumPercentage,
 }
 
@@ -39,11 +40,16 @@ pub fn create_proposal(
 ) -> u64 {
     proposer.require_auth();
 
-    let total_supply: i128 = env
+    let circulating_supply: i128 = env
         .storage()
         .instance()
-        .get(&GovernanceKey::TotalSupply)
+        .get(&GovernanceKey::CirculatingSupply)
         .unwrap_or(1_000_000_000_000_000);
+
+    assert!(
+        circulating_supply > 0,
+        "No circulating supply available for quorum"
+    );
 
     let quorum_percentage: i128 = env
         .storage()
@@ -51,7 +57,7 @@ pub fn create_proposal(
         .get(&GovernanceKey::QuorumPercentage)
         .unwrap_or(20); // 20% default
 
-    let quorum_required = total_supply
+    let quorum_required = circulating_supply
         .checked_mul(quorum_percentage)
         .and_then(|product| product.checked_div(100))
         .expect("Quorum calculation overflow");
@@ -211,8 +217,53 @@ mod tests {
             .set(&GovernanceKey::TotalSupply, &supply);
         env.storage()
             .instance()
+            .set(&GovernanceKey::CirculatingSupply, &supply);
+        env.storage()
+            .instance()
             .set(&GovernanceKey::QuorumPercentage, &quorum_percentage);
         proposer
+    }
+
+    #[test]
+    fn test_quorum_uses_circulating_supply_not_total_supply() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let proposer = setup(&env, 1_000_000, 20);
+        // 600_000 tokens are locked (vesting/pool/buyback), leaving 400_000 circulating
+        env.storage()
+            .instance()
+            .set(&GovernanceKey::CirculatingSupply, &400_000);
+
+        let id = create_proposal(
+            &env,
+            proposer,
+            String::from_str(&env, "t"),
+            String::from_str(&env, "d"),
+            env.ledger().sequence() + 10,
+        );
+
+        let proposal = get_proposal(&env, id).unwrap();
+        assert_eq!(proposal.quorum_required, 80_000);
+    }
+
+    #[test]
+    #[should_panic(expected = "No circulating supply available for quorum")]
+    fn test_fully_locked_supply_blocks_proposal() {
+        let env = Env::default();
+        env.mock_all_auths();
+        let proposer = setup(&env, 1_000_000, 20);
+        // All tokens locked: circulating supply is zero
+        env.storage()
+            .instance()
+            .set(&GovernanceKey::CirculatingSupply, &0);
+
+        create_proposal(
+            &env,
+            proposer,
+            String::from_str(&env, "t"),
+            String::from_str(&env, "d"),
+            env.ledger().sequence() + 10,
+        );
     }
 
     #[test]

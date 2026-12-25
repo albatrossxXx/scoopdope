@@ -1,9 +1,17 @@
-# Terraform state and local artifacts
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+build/
+
+# Environment
+.env
+.env.local
+
+# Terraform state (must never be committed)
 *.tfstate
 *.tfstate.*
 *.tfstate.backup
 .terraform/
 .terraform.lock.hcl
-crash.log
-*.tfplan
-storage/

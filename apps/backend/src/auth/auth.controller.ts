@@ -3,6 +3,7 @@ import { ApiTags, ApiOperation, ApiResponse, ApiBody, ApiBearerAuth, ApiProperty
 import { Throttle } from '@nestjs/throttler';
 import { ConfigService } from '@nestjs/config';
 import { RateLimit } from '../rate-limit/rate-limit.decorator';
+import { AuthRateLimit } from '../rate-limit/auth-rate-limit.decorator';
 import { AUTH_RATE_LIMIT } from '../rate-limit/rate-limit.constants';
 import { AuthService } from './auth.service';
 import { StellarAuthService } from './stellar-auth.service';
@@ -229,8 +230,7 @@ export class AuthController {
   }
 
   @Post('stellar')
-  @Throttle({ default: { limit: 10, ttl: 60000 } })
-  @RateLimit(AUTH_RATE_LIMIT)
+  @AuthRateLimit()
   @ApiOperation({ summary: 'SEP-0010: verify signed challenge and receive JWT' })
   @ApiResponse({ status: 201, description: 'Returns access_token' })
   @ApiResponse({ status: 400, description: 'Bad request' })
@@ -244,8 +244,7 @@ export class AuthController {
   }
 
   @Post('register')
-  @Throttle({ default: { limit: 5, ttl: 60000 } })
-  @RateLimit({ limit: 5, windowMs: 60000 })
+  @AuthRateLimit()
   @ApiOperation({
     summary: 'Register a new user',
     description:
@@ -273,8 +272,7 @@ export class AuthController {
   }
 
   @Post('login')
-  @Throttle({ default: { limit: 5, ttl: 60000 } })
-  @RateLimit({ limit: 5, windowMs: 60000 })
+  @AuthRateLimit()
   @ApiOperation({
     summary: 'Login with email and password',
     description:
@@ -309,8 +307,7 @@ export class AuthController {
   }
 
   @Post('unlock-account')
-  @Throttle({ default: { limit: 5, ttl: 60000 } })
-  @RateLimit({ limit: 5, windowMs: 60000 })
+  @AuthRateLimit()
   @ApiOperation({
     summary: 'Unlock a locked account using a one-time email token',
     description:
@@ -374,7 +371,7 @@ export class AuthController {
   }
 
   @Post('resend-verification')
-  @Throttle({ default: { limit: 3, ttl: 60000 } })
+  @AuthRateLimit()
   @ApiOperation({ summary: 'Resend email verification link' })
   @ApiBody({ type: ResendVerificationDto })
   @ApiResponse({ status: 200, description: 'Verification email sent if account exists' })
@@ -383,7 +380,7 @@ export class AuthController {
   }
 
   @Post('forgot-password')
-  @Throttle({ default: { limit: 3, ttl: 60000 } })
+  @AuthRateLimit()
   @ApiOperation({ summary: 'Request password reset link' })
   @ApiBody({ type: ForgotPasswordDto })
   @ApiResponse({ status: 200, description: 'Reset email sent if account exists' })
@@ -392,7 +389,7 @@ export class AuthController {
   }
 
   @Post('reset-password')
-  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  @AuthRateLimit()
   @ApiOperation({ summary: 'Reset password using token' })
   @ApiBody({ type: ResetPasswordDto })
   @ApiResponse({ status: 200, description: 'Password reset successfully' })

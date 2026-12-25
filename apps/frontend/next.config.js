@@ -157,11 +157,11 @@ const nextConfig = {
             value: 'camera=(), microphone=(), geolocation=(), interest-cohort=()',
           },
           // NOTE: Content-Security-Policy is intentionally NOT set here.
-          // CSP must be generated per-request in middleware.ts so that a fresh
+          // CSP must be generated per-request in src/middleware.ts so that a fresh
           // nonce can be included in `script-src` (e.g. `'nonce-<value>'`).
           // Setting a static CSP header here would override the middleware's
           // per-request nonce header and break Next.js inline scripts.
-          // See middleware.ts for dynamic CSP generation.
+          // See src/middleware.ts for dynamic CSP generation.
         ],
       },
     ];

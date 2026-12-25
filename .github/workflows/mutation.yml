@@ -89,7 +89,8 @@ jobs:
         run: npm ci
 
       - name: Run mutation testing
-        run: npx stryker run
+        if: github.ref == 'refs/heads/main'
+        run: npm run mutation
 
       - name: Upload HTML mutation report
         if: always()

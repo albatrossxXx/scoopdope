@@ -122,7 +122,101 @@ export const cacheKeys = {
   course: (id: string | number) => `courses:${id}`,
   userProfile: (id: string | number) => `users:profile:${id}`,
   referralRateLimit: (ip: string) => `referral:ratelimit:${ip}`,
+  userRateLimit: (userId: string | number) => `ratelimit:user:${userId}`,
+  ipRateLimit: (ip: string) => `ratelimit:ip:${ip}`,
 };
+
+/** Result of a sliding-window rate-limit check. */
+export interface SlidingWindowResult {
+  /** Whether the caller has exceeded the configured limit. */
+  exceeded: boolean;
+  /** Number of requests recorded inside the current window. */
+  count: number;
+  /** Seconds the caller should wait before retrying (0 when not exceeded). */
+  retryAfterSeconds: number;
+}
+
+/**
+ * Check and record a request against a sliding-window rate limit stored in
+ * Redis.
+ *
+ * Uses a sorted set keyed by `key`: expired entries are trimmed with
+ * ZREMRANGEBYSCORE, the current request is appended with ZADD, the window
+ * size is read with ZCARD and the key TTL is refreshed with EXPIRE.
+ *
+ * Fails open (never exceeded) when Redis is unavailable so an outage does not
+ * block legitimate traffic.
+ */
+export async function checkSlidingWindowRateLimit(
+  key: string,
+  limit: number,
+  windowSeconds: number,
+): Promise<SlidingWindowResult> {
+  const redis = getRedis();
+  if (!redis) {
+    return { exceeded: false, count: 0, retryAfterSeconds: 0 };
+  }
+
+  const now = Date.now();
+  const windowMs = windowSeconds * 1000;
+  const windowStart = now - windowMs;
+  const member = `${now}:${Math.random().toString(36).slice(2, 10)}`;
+
+  try {
+    await redis.zremrangebyscore(key, 0, windowStart);
+    await redis.zadd(key, now, member);
+    const count = await redis.zcard(key);
+    await redis.expire(key, windowSeconds);
+
+    if (count <= limit) {
+      return { exceeded: false, count, retryAfterSeconds: 0 };
+    }
+
+    // The request that must expire before the caller is back under the limit.
+    const entries = await redis.zrange(key, 0, count - limit - 1, 'WITHSCORES');
+    let oldestScore = now;
+    for (let i = 1; i < entries.length; i += 2) {
+      const score = Number(entries[i]);
+      if (!Number.isNaN(score) && score < oldestScore) {
+        oldestScore = score;
+      }
+    }
+
+    const retryAfterMs = Math.max(0, oldestScore + windowMs - now);
+    const retryAfterSeconds = Math.max(1, Math.ceil(retryAfterMs / 1000));
+
+    return { exceeded: true, count, retryAfterSeconds };
+  } catch (err) {
+    console.error('[redis] sliding window rate limit failed', key, err);
+    return { exceeded: false, count: 0, retryAfterSeconds: 0 };
+  }
+}
+
+/** Check the per-user rate limit (authenticated callers). */
+export async function checkUserRateLimit(
+  userId: string | number,
+  limit: number,
+  windowSeconds: number,
+): Promise<SlidingWindowResult> {
+  return checkSlidingWindowRateLimit(
+    cacheKeys.userRateLimit(userId),
+    limit,
+    windowSeconds,
+  );
+}
+
+/** Check the per-IP rate limit (unauthenticated callers). */
+export async function checkIpRateLimit(
+  ip: string,
+  limit: number,
+  windowSeconds: number,
+): Promise<SlidingWindowResult> {
+  return checkSlidingWindowRateLimit(
+    cacheKeys.ipRateLimit(ip),
+    limit,
+    windowSeconds,
+  );
+}
 
 /** Sliding-window state for the referral rate limiter. */
 export interface ReferralRateLimitState {

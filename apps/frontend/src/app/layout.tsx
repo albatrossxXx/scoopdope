@@ -1,10 +1,12 @@
 import type { Metadata } from 'next';
+import { headers } from 'next/headers';
 import './globals.css';
 import { WalletButton } from '@/components/wallet/WalletButton';
 import NetworkStatus from '@/components/ui/NetworkStatus';
 import { TourProvider } from '@/components/ui/TourProvider';
 import { BottomMobileNav } from '@/components/layout/MobileNav';
 import { Navbar } from '@/components/layout/Navbar';
+import { NonceProvider } from '@/components/NonceProvider';
 import { ThemeProvider } from '@/components/ThemeProvider';
 import { ThemeToggle } from '@/components/ui/ThemeToggle';
 
@@ -37,11 +39,18 @@ export const metadata: Metadata = {
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
+  // Per-request CSP nonce set in middleware. Reading it opts pages into dynamic
+  // rendering, which nonces require.
+  const nonce = headers().get('x-nonce') ?? undefined;
+
   return (
     <html lang="en" suppressHydrationWarning>
       <head>
         {/* Apply the saved theme before first paint to prevent dark-mode FOUC */}
+        {/* Browsers hide the nonce attribute from the DOM, hence suppressHydrationWarning */}
         <script
+          nonce={nonce}
+          suppressHydrationWarning
           dangerouslySetInnerHTML={{
             __html: `
               (function () {
@@ -63,22 +72,24 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         >
           Skip to main content
         </a>
-        <ThemeProvider>
-          <TourProvider>
-            <Navbar />
-            {/* pb-16 reserves space for the bottom tab bar on mobile */}
-            <main
-              id="main-content"
-              className="pb-16 md:pb-0 bg-white text-gray-900 dark:bg-gray-950 dark:text-gray-100"
-            >
-              {children}
-            </main>
-            <BottomMobileNav />
-          </TourProvider>
-          <NetworkStatus />
-          <WalletButton />
-          <ThemeToggle />
-        </ThemeProvider>
+        <NonceProvider nonce={nonce}>
+          <ThemeProvider>
+            <TourProvider>
+              <Navbar />
+              {/* pb-16 reserves space for the bottom tab bar on mobile */}
+              <main
+                id="main-content"
+                className="pb-16 md:pb-0 bg-white text-gray-900 dark:bg-gray-950 dark:text-gray-100"
+              >
+                {children}
+              </main>
+              <BottomMobileNav />
+            </TourProvider>
+            <NetworkStatus />
+            <WalletButton />
+            <ThemeToggle />
+          </ThemeProvider>
+        </NonceProvider>
       </body>
     </html>
   );

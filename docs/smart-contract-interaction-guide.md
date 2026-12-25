@@ -407,7 +407,7 @@ Achievement badges are minted to students when they reach milestones (e.g. first
 |---|---|---|
 | `initialize(admin)` | admin | One-time setup |
 | `create_badge_type(admin, name, description)` | admin | Register a new badge type |
-| `mint_badge(admin, owner, badge_type)` | admin | Mint a badge to a student, returns `u64` ID |
+| `mint_badge(admin, owner, badge_type)` | admin | Mint a badge to a student, returns `u64` ID. Idempotent: returns the existing ID if the student already holds this badge type |
 | `get_badge(id)` | none | Fetch badge by ID → `Option<BadgeRecord>` |
 | `get_badges_by_owner(owner)` | none | All badge IDs for an address |
 | `get_badge_type(name)` | none | Fetch badge type metadata |

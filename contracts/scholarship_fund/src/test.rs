@@ -137,3 +137,55 @@ fn disburse_over_amount_returns_error() {
     assert!(result.is_err());
     assert_eq!(client.get_fund_balance(), 1_000_000);
 }
+
+// ---------------------------------------------------------------------------
+// Issue #1528: recipient eligibility validation before disbursement.
+//
+// Design decision: Option A (admin-managed whitelist). The contract stores an
+// `EligibleRecipients` list managed by the admin; `disburse` panics if any
+// listed application's student is not on the whitelist. This keeps the
+// scholarship fund self-contained and avoids a cross-contract dependency on
+// the CertificateContract while still preventing disbursement to arbitrary
+// addresses.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn disburse_to_eligible_recipient_succeeds() {
+    let (env, client, admin) = setup();
+    let donor = Address::generate(&env);
+    client.donate(&donor, &5_000_000);
+
+    let student = Address::generate(&env);
+    client.add_eligible_recipient(&admin, &student);
+
+    let app_id = client.apply_for_scholarship(&student, &1_000_000);
+    client.approve_application(&admin, &app_id);
+
+    let mut recipients = Vec::new(&env);
+    recipients.push_back(app_id);
+
+    let before = client.get_fund_balance();
+    client.disburse(&admin, &recipients);
+    let after = client.get_fund_balance();
+
+    assert_eq!(before - after, 1_000_000);
+    assert_eq!(client.get_application(&app_id).unwrap().status, 2);
+}
+
+#[test]
+#[should_panic]
+fn disburse_to_ineligible_recipient_panics() {
+    let (env, client, admin) = setup();
+    let donor = Address::generate(&env);
+    client.donate(&donor, &5_000_000);
+
+    let student = Address::generate(&env);
+    // student is NOT added to the eligible recipients whitelist
+    let app_id = client.apply_for_scholarship(&student, &1_000_000);
+    client.approve_application(&admin, &app_id);
+
+    let mut recipients = Vec::new(&env);
+    recipients.push_back(app_id);
+
+    client.disburse(&admin, &recipients);
+}

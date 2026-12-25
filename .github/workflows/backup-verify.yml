@@ -1,0 +1,116 @@
+name: Backup Verification
+
+on:
+  schedule:
+    - cron: '0 3 * * 0'
+  workflow_dispatch:
+
+env:
+  BACKUP_S3_BUCKET: ${{ vars.BACKUP_S3_BUCKET }}
+  BACKUP_S3_PREFIX: ${{ vars.BACKUP_S3_PREFIX }}
+  MIN_USERS_COUNT: ${{ vars.MIN_USERS_COUNT || '1' }}
+  MIN_COURSES_COUNT: ${{ vars.MIN_COURSES_COUNT || '1' }}
+  ALERTMANAGER_URL: ${{ vars.ALERTMANAGER_URL }}
+
+jobs:
+  verify-backup:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_USER: verify
+          POSTGRES_PASSWORD: verify
+          POSTGRES_DB: verify_restore
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+          role-to-assume: ${{ secrets.BACKUP_VERIFY_AWS_ROLE_ARN }}
+
+      - name: Download latest pg_dump from S3
+        run: |
+          set -euo pipefail
+          LATEST_KEY=$(aws s3api list-objects-v2 \
+            --bucket "$BACKUP_S3_BUCKET" \
+            --prefix "$BACKUP_S3_PREFIX" \
+            --query 'sort_by(Contents, &LastModified)[-1].Key' \
+            --output text)
+          if [ -z "$LATEST_KEY" ] || [ "$LATEST_KEY" = "None" ]; then
+            echo "No backup found in s3://$BACKUP_S3_BUCKET/$BACKUP_S3_PREFIX" >&2
+            exit 1
+          fi
+          echo "Latest backup: $LATEST_KEY"
+          aws s3 cp "s3://$BACKUP_S3_BUCKET/$LATEST_KEY" ./latest-backup.dump
+
+      - name: Install PostgreSQL client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client
+
+      - name: Restore backup with pg_restore
+        env:
+          PGPASSWORD: verify
+        run: |
+          set -euo pipefail
+          pg_restore \
+            --host=localhost \
+            --port=5432 \
+            --username=verify \
+            --dbname=verify_restore \
+            --no-owner \
+            --no-privileges \
+            --exit-on-error \
+            ./latest-backup.dump
+
+      - name: Run verification queries
+        env:
+          PGPASSWORD: verify
+        run: |
+          set -euo pipefail
+          USERS_COUNT=$(psql -h localhost -U verify -d verify_restore -tAc 'SELECT COUNT(*) FROM users;')
+          COURSES_COUNT=$(psql -h localhost -U verify -d verify_restore -tAc 'SELECT COUNT(*) FROM courses;')
+          FK_VIOLATIONS=$(psql -h localhost -U verify -d verify_restore -tAc "
+            SELECT COUNT(*) FROM pg_constraint c
+            WHERE c.contype = 'f' AND NOT c.convalidated;
+          ")
+
+          echo "users=$USERS_COUNT" >> "$GITHUB_STEP_SUMMARY"
+          echo "courses=$COURSES_COUNT" >> "$GITHUB_STEP_SUMMARY"
+          echo "unvalidated_fk_constraints=$FK_VIOLATIONS" >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$USERS_COUNT" -lt "$MIN_USERS_COUNT" ]; then
+            echo "users count $USERS_COUNT below threshold $MIN_USERS_COUNT" >&2
+            exit 1
+          fi
+          if [ "$COURSES_COUNT" -lt "$MIN_COURSES_COUNT" ]; then
+            echo "courses count $COURSES_COUNT below threshold $MIN_COURSES_COUNT" >&2
+            exit 1
+          fi
+          if [ "$FK_VIOLATIONS" -ne 0 ]; then
+            echo "found $FK_VIOLATIONS unvalidated foreign key constraints" >&2
+            exit 1
+          fi
+
+      - name: Alert on failure
+        if: failure()
+        run: |
+          set -euo pipefail
+          if [ -z "${ALERTMANAGER_URL:-}" ]; then
+            echo "ALERTMANAGER_URL not configured; skipping alert" >&2
+            exit 0
+          fi
+          curl -fsS -X POST "$ALERTMANAGER_URL/api/v2/alerts" \
+            -H 'Content-Type: application/json' \
+            -d "[{\"labels\":{\"alertname\":\"BackupVerificationFailed\",\"severity\":\"critical\",\"job\":\"backup-verify\"},\"annotations\":{\"summary\":\"Weekly database backup verification failed\",\"run_url\":\"${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}\"}}]"

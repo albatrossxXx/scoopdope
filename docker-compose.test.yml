@@ -24,3 +24,19 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
+
+  stellar:
+    image: stellar/quickstart:latest
+    command: --local --enable-soroban-rpc
+    environment:
+      NETWORK: local
+      ENABLE_SOROBAN_RPC: "true"
+    ports:
+      - "8000:8000"
+      - "8001:8001"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8000/soroban/rpc -X POST -H 'Content-Type: application/json' -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getHealth\"}' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s

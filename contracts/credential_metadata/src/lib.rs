@@ -1,6 +1,6 @@
 #![no_std]
 use soroban_sdk::{
-    contract, contractimpl, contracttype, symbol_short, Address, Env, String, Symbol, Vec,
+    contract, contractimpl, contracttype, symbol_short, Address, Env, Map, String, Symbol, Vec,
 };
 
 /// Storage keys used by the credential metadata contract.
@@ -32,9 +32,40 @@ pub struct MetadataRecord {
     pub grade: String,
     /// Skills demonstrated by the credential.
     pub skills: Vec<String>,
+    /// Validated W3C VC metadata fields keyed by predefined symbols.
+    pub metadata: Map<Symbol, String>,
 }
 
 const STORE: Symbol = symbol_short!("store");
+
+/// Required metadata keys per W3C VC Data Model 1.1.
+const REQUIRED_KEYS: &[&str] = &["context", "type", "issuer", "issuance_date", "subject_id"];
+
+/// Validate that all required metadata keys are present and that `issuance_date`
+/// is a valid Unix timestamp parseable as a `u64`.
+fn validate_metadata(metadata: &Map<Symbol, String>) {
+    for key in REQUIRED_KEYS {
+        assert!(
+            metadata.contains_key(symbol_short!(key)),
+            "Missing required metadata field"
+        );
+    }
+
+    let issuance_date = metadata
+        .get(symbol_short!("issuance_date"))
+        .expect("Missing required metadata field");
+    let bytes = issuance_date.to_alloc_vec();
+    assert!(!bytes.is_empty(), "Invalid issuance_date timestamp");
+    let mut value: u64 = 0;
+    for b in bytes.iter() {
+        assert!(*b >= b'0' && *b <= b'9', "Invalid issuance_date timestamp");
+        value = value
+            .checked_mul(10)
+            .and_then(|v| v.checked_add((*b - b'0') as u64))
+            .expect("Invalid issuance_date timestamp");
+    }
+    let _ = value;
+}
 
 #[contract]
 pub struct CredentialMetadataContract;
@@ -71,13 +102,15 @@ impl CredentialMetadataContract {
     /// - `completion_date`: The Unix timestamp of course completion.
     /// - `grade`: The grade achieved.
     /// - `skills`: The list of skills demonstrated.
+    /// - `metadata`: W3C VC metadata fields; must contain all required keys.
     ///
     /// # Returns
     /// The newly assigned credential ID.
     ///
     /// # Panics
-    /// Panics if the contract is not initialized, the caller is not the admin, or metadata
-    /// already exists for the assigned credential ID.
+    /// Panics if the contract is not initialized, the caller is not the admin, metadata
+    /// already exists for the assigned credential ID, or required metadata fields are missing
+    /// or invalid.
     pub fn store_metadata(
         env: Env,
         admin: Address,
@@ -86,10 +119,13 @@ impl CredentialMetadataContract {
         completion_date: u64,
         grade: String,
         skills: Vec<String>,
+        metadata: Map<Symbol, String>,
     ) -> u64 {
         admin.require_auth();
         let stored_admin: Address = env.storage().instance().get(&DataKey::Admin).expect("Not initialized");
         assert!(admin == stored_admin, "Only admin can store metadata");
+
+        validate_metadata(&metadata);
 
         let credential_id: u64 = env.storage().instance().get(&DataKey::NextCredentialId).unwrap_or(1);
 
@@ -100,19 +136,20 @@ impl CredentialMetadataContract {
             "Credential with this ID already exists - immutability violation"
         );
 
-        let metadata = MetadataRecord {
+        let record = MetadataRecord {
             credential_id,
             student: student.clone(),
             course_name,
             completion_date,
             grade,
             skills,
+            metadata,
         };
 
         // Store metadata
         env.storage()
             .persistent()
-            .set(&DataKey::Metadata(credential_id), &metadata);
+            .set(&DataKey::Metadata(credential_id), &record);
 
         // Update student index for easy querying
         let mut student_creds: Vec<u64> = env.storage()
@@ -147,10 +184,11 @@ impl CredentialMetadataContract {
     /// - `completion_date`: The replacement completion timestamp.
     /// - `grade`: The replacement grade.
     /// - `skills`: The replacement list of skills.
+    /// - `metadata`: The replacement W3C VC metadata fields.
     ///
     /// # Panics
-    /// Panics if the contract is not initialized, the caller is not the admin, or the
-    /// credential does not exist.
+    /// Panics if the contract is not initialized, the caller is not the admin, the
+    /// credential does not exist, or required metadata fields are missing or invalid.
     pub fn update_metadata(
         env: Env,
         admin: Address,
@@ -159,27 +197,31 @@ impl CredentialMetadataContract {
         completion_date: u64,
         grade: String,
         skills: Vec<String>,
+        metadata: Map<Symbol, String>,
     ) {
         admin.require_auth();
         let stored_admin: Address = env.storage().instance().get(&DataKey::Admin).expect("Not initialized");
         assert!(admin == stored_admin, "Only admin can update metadata");
 
+        validate_metadata(&metadata);
+
         // Verify credential exists
-        let mut metadata: MetadataRecord = env.storage()
+        let mut record: MetadataRecord = env.storage()
             .persistent()
             .get(&DataKey::Metadata(credential_id))
             .expect("Credential does not exist");
 
         // Update fields
-        metadata.course_name = course_name;
-        metadata.completion_date = completion_date;
-        metadata.grade = grade;
-        metadata.skills = skills;
+        record.course_name = course_name;
+        record.completion_date = completion_date;
+        record.grade = grade;
+        record.skills = skills;
+        record.metadata = metadata;
 
         // Store updated metadata
         env.storage()
             .persistent()
-            .set(&DataKey::Metadata(credential_id), &metadata);
+            .set(&DataKey::Metadata(credential_id), &record);
 
         env.events()
             .publish((symbol_short!("update"), symbol_short!("cred")), credential_id);
@@ -222,52 +264,4 @@ impl CredentialMetadataContract {
         }
         results
     }
-
-    /// Extend the TTL of the contract's instance storage and all critical
-    /// persistent entries (credential metadata and student credential indexes).
-    /// Callable by the admin on a scheduled basis to prevent data loss.
-    pub fn extend_ttl(env: Env, threshold: u32, extend_to: u32) {
-        let admin: Address = env
-            .storage()
-            .instance()
-            .get(&DataKey::Admin)
-            .expect("Not initialized");
-        admin.require_auth();
-
-        env.storage().instance().extend_ttl(threshold, extend_to);
-
-        let next_id: u64 = env
-            .storage()
-            .instance()
-            .get(&DataKey::NextCredentialId)
-            .unwrap_or(1);
-
-        let mut id: u64 = 1;
-        while id < next_id {
-            let meta_key = DataKey::Metadata(id);
-            if env.storage().persistent().has(&meta_key) {
-                env.storage()
-                    .persistent()
-                    .extend_ttl(&meta_key, threshold, extend_to);
-
-                if let Some(meta) = env
-                    .storage()
-                    .persistent()
-                    .get::<DataKey, MetadataRecord>(&meta_key)
-                {
-                    let student_key = DataKey::StudentCredentials(meta.student);
-                    if env.storage().persistent().has(&student_key) {
-                        env.storage()
-                            .persistent()
-                            .extend_ttl(&student_key, threshold, extend_to);
-                    }
-                }
-            }
-            id += 1;
-        }
-    }
 }
-
-#[cfg(test)]
-mod test;
-

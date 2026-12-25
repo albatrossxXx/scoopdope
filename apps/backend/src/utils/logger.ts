@@ -1,4 +1,5 @@
 import { createLogger, format, transports } from 'winston';
+import { redactSecretsFormat } from '../common/logger/redact-secrets.format';
 
 const { combine, timestamp, errors, json } = format;
 
@@ -15,6 +16,7 @@ export const logger = createLogger({
     timestamp(),
     errors({ stack: true }),
     json(),
+    redactSecretsFormat(),
   ),
   defaultMeta: { service: process.env.SERVICE_NAME || 'backend' },
   transports: [new transports.Console()],

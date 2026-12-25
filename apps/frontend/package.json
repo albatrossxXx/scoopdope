@@ -51,6 +51,7 @@
     "@stripe/stripe-js": "^10.3.0"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.10.1",
     "@axe-core/react": "^4.11.1",
     "@chromatic-com/storybook": "^5.6.0",
     "@pact-foundation/pact": "^16.3.0",

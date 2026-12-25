@@ -1,13 +1,12 @@
 [advisories]
-# The lint level for crates which do not have a detectable license
-unlicensed = "deny"
-# The lint level used when no other predicates are matched
-default = "deny"
-# The confidence threshold for advisories, any advisory with a confidence
-# lower than this will be ignored
+# The lint level for advisories that affect crates in the dependency graph
 vulnerability = "deny"
+# The lint level for crates that are unmaintained
 unmaintained = "deny"
+# The lint level for crates with security notices
 notice = "deny"
+# The lint level for crates that have been yanked from their registry
+yanked = "deny"
 # A list of advisory IDs to ignore. Note that ignored advisories will still
 # output a note when they are encountered.
 #
@@ -87,8 +86,13 @@ allow-git = []
 # explicitly with:
 #   cargo deny --manifest-path contracts/Cargo.toml check licenses
 # (or `cargo deny check licenses` from the root when contracts is a member).
+#
+# The advisory check (`cargo deny check advisories`) is run in CI as part of
+# the release workflow and cross-references the generated SBOM. The graph
+# targets below include wasm32-unknown-unknown so that the contracts workspace
+# is covered by the advisory check as well.
 [graph]
-# Lint level for when a crate is not reachable from the workspace
+# Target triples used when resolving the dependency graph
 targets = [
     { triple = "wasm32-unknown-unknown" },
 ]

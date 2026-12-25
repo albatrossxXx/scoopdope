@@ -4,16 +4,12 @@ kind: Kustomization
 namespace: staging
 
 resources:
-  - ../../
+  - ../../base
 
 namePrefix: staging-
 
 commonLabels:
   environment: staging
-
-replicas:
-  - name: staging-scoopdope-backend
-    count: 2
 
 patchesStrategicMerge:
   - deployment-patch.yaml

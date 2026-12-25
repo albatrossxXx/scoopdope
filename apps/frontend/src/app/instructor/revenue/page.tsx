@@ -33,6 +33,13 @@ interface PayoutRecord {
   payoutDate: string;
 }
 
+interface PaginatedPayouts {
+  data: PayoutRecord[];
+  total: number;
+  page: number;
+  limit: number;
+}
+
 interface Stats {
   totalEarnings: number;
   pendingPayouts: number;
@@ -49,6 +56,8 @@ const TREND_COLOR = {
   down: 'text-red-600 dark:text-red-400',
   stable: 'text-gray-500 dark:text-gray-400',
 } as const;
+
+const PAYOUTS_PAGE_SIZE = 20;
 
 function StatCard({ label, value, sub }: { label: string; value: string; sub?: string }) {
   return (
@@ -84,6 +93,9 @@ export default function RevenueAnalyticsPage() {
   const [perCourse, setPerCourse] = useState<CourseRevenue[]>([]);
   const [projection, setProjection] = useState<Projection | null>(null);
   const [history, setHistory] = useState<PayoutRecord[]>([]);
+  const [historyTotal, setHistoryTotal] = useState(0);
+  const [historyPage, setHistoryPage] = useState(1);
+  const [historyLoading, setHistoryLoading] = useState(false);
   const [revenueSharePercent, setRevenueSharePercent] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -94,7 +106,7 @@ export default function RevenueAnalyticsPage() {
       api.get(`/v1/payouts/instructor/${instructorId}/monthly`),
       api.get(`/v1/payouts/instructor/${instructorId}/per-course`),
       api.get(`/v1/payouts/instructor/${instructorId}/projection`),
-      api.get(`/v1/payouts/instructor/${instructorId}/history?limit=20`),
+      api.get(`/v1/payouts/instructor/${instructorId}/history?page=1&limit=${PAYOUTS_PAGE_SIZE}`),
       api.get(`/v1/instructors/${instructorId}/revenue-share`),
     ])
       .then(([s, m, pc, proj, h, rs]) => {
@@ -102,7 +114,15 @@ export default function RevenueAnalyticsPage() {
         setMonthly(m.data ?? []);
         setPerCourse(pc.data ?? []);
         setProjection(proj.data);
-        setHistory(h.data ?? []);
+        const paginated = h.data as PaginatedPayouts | PayoutRecord[];
+        if (Array.isArray(paginated)) {
+          setHistory(paginated);
+          setHistoryTotal(paginated.length);
+        } else {
+          setHistory(paginated?.data ?? []);
+          setHistoryTotal(paginated?.total ?? 0);
+        }
+        setHistoryPage(1);
         const share = (rs.data as RevenueShare)?.revenueSharePercent;
         setRevenueSharePercent(typeof share === 'number' ? share : null);
       })
@@ -121,11 +141,36 @@ export default function RevenueAnalyticsPage() {
         ]);
         setProjection({ projectedMonthly: 560, trend: 'up' });
         setHistory([]);
+        setHistoryTotal(0);
+        setHistoryPage(1);
         setRevenueSharePercent(70);
       })
       .finally(() => setLoading(false));
   }, [instructorId]);
 
+  const loadHistoryPage = (page: number) => {
+    if (!instructorId || page < 1) return;
+    setHistoryLoading(true);
+    api
+      .get(`/v1/payouts/instructor/${instructorId}/history?page=${page}&limit=${PAYOUTS_PAGE_SIZE}`)
+      .then((res) => {
+        const paginated = res.data as PaginatedPayouts | PayoutRecord[];
+        if (Array.isArray(paginated)) {
+          setHistory(paginated);
+          setHistoryTotal(paginated.length);
+        } else {
+          setHistory(paginated?.data ?? []);
+          setHistoryTotal(paginated?.total ?? 0);
+        }
+        setHistoryPage(page);
+      })
+      .catch(() => {
+        // Keep current page on error
+      })
+      .finally(() => setHistoryLoading(false));
+  };
+
+  const totalHistoryPages = Math.max(1, Math.ceil(historyTotal / PAYOUTS_PAGE_SIZE));
   const maxMonthly = Math.max(...monthly.map((m) => m.revenue), 1);
   const maxCourse = Math.max(...perCourse.map((c) => c.revenue), 1);
 
@@ -226,82 +271,80 @@ export default function RevenueAnalyticsPage() {
 
         {/* Payout History */}
         <section>
-          <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100 mb-3">
-            Payout History
-            {revenueSharePercent !== null && (
-              <span className="ml-2 text-sm font-normal text-gray-500 dark:text-gray-400">
-                Your share: {revenueSharePercent}%
+          <div className="flex items-center justify-between mb-3">
+            <h2 className="text-xl font-semibold text-gray-900 dark:text-gray-100">
+              Payout History
+            </h2>
+            {historyTotal > 0 && (
+              <span className="text-xs text-gray-500 dark:text-gray-400">
+                {historyTotal} total
               </span>
             )}
-          </h2>
-          <div className="overflow-x-auto rounded-lg border border-gray-200 dark:border-gray-700">
-            <table className="w-full text-sm">
-              <thead className="bg-gray-50 dark:bg-gray-800 text-gray-500 dark:text-gray-400">
-                <tr>
-                  {['Date', 'Course', 'Amount', 'Status', 'Transaction'].map((h) => (
-                    <th key={h} className="px-4 py-3 text-left font-medium">
-                      {h}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-gray-200 dark:divide-gray-700 bg-white dark:bg-gray-900">
-                {loading ? (
-                  Array.from({ length: 5 }).map((_, i) => (
-                    <tr key={i}>
-                      {Array.from({ length: 5 }).map((__, j) => (
-                        <td key={j} className="px-4 py-3">
-                          <div className="h-4 bg-gray-200 dark:bg-gray-700 rounded animate-pulse" />
-                        </td>
-                      ))}
-                    </tr>
-                  ))
-                ) : history.length === 0 ? (
-                  <tr>
-                    <td colSpan={5} className="px-4 py-6 text-center text-gray-500">
-                      No payout history yet.
-                    </td>
-                  </tr>
-                ) : (
-                  history.map((p) => (
-                    <tr key={p.id} className="hover:bg-gray-50 dark:hover:bg-gray-800/50">
-                      <td className="px-4 py-3 text-gray-600 dark:text-gray-300">
-                        {new Date(p.payoutDate).toLocaleDateString()}
-                      </td>
-                      <td className="px-4 py-3 text-gray-900 dark:text-gray-100">
-                        {p.course?.title ?? p.courseId}
-                      </td>
-                      <td className="px-4 py-3 font-medium text-green-600 dark:text-green-400">
-                        ${Number(p.instructorShare).toFixed(2)}
-                      </td>
-                      <td className="px-4 py-3">
-                        <span
-                          className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${
-                            p.status === 'processed'
-                              ? 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400'
-                              : p.status === 'failed'
-                              ? 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400'
-                              : 'bg-yellow-100 text-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-400'
-                          }`}
-                        >
-                          {p.status}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3 font-mono text-xs text-gray-500 dark:text-gray-400">
-                        {p.transactionId ? (
-                          <span title={p.transactionId}>
-                            {p.transactionId.slice(0, 12)}…
-                          </span>
-                        ) : (
-                          '—'
-                        )}
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
           </div>
+          <div className="rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 overflow-hidden">
+            {loading || historyLoading ? (
+              <div className="p-4 space-y-3">
+                {Array.from({ length: 4 }).map((_, i) => (
+                  <div key={i} className="h-4 bg-gray-200 dark:bg-gray-700 rounded animate-pulse" />
+                ))}
+              </div>
+            ) : history.length === 0 ? (
+              <p className="p-4 text-sm text-gray-500">No payout history yet.</p>
+            ) : (
+              <table className="w-full text-sm">
+                <thead className="bg-gray-50 dark:bg-gray-800 text-gray-500 dark:text-gray-400">
+                  <tr>
+                    <th className="text-left px-4 py-2 font-medium">Course</th>
+                    <th className="text-right px-4 py-2 font-medium">Share</th>
+                    <th className="text-left px-4 py-2 font-medium">Status</th>
+                    <th className="text-left px-4 py-2 font-medium">Date</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {history.map((p) => (
+                    <tr
+                      key={p.id}
+                      className="border-t border-gray-100 dark:border-gray-800"
+                    >
+                      <td className="px-4 py-2 text-gray-900 dark:text-gray-100">
+                        {p.course?.title ?? '—'}
+                      </td>
+                      <td className="px-4 py-2 text-right text-gray-900 dark:text-gray-100">
+                        ${p.instructorShare?.toFixed(2) ?? '0.00'}
+                      </td>
+                      <td className="px-4 py-2 text-gray-500 dark:text-gray-400">{p.status}</td>
+                      <td className="px-4 py-2 text-gray-500 dark:text-gray-400">
+                        {p.payoutDate ? new Date(p.payoutDate).toLocaleDateString() : '—'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+          {totalHistoryPages > 1 && (
+            <div className="flex items-center justify-between mt-3">
+              <button
+                type="button"
+                onClick={() => loadHistoryPage(historyPage - 1)}
+                disabled={historyPage <= 1 || historyLoading}
+                className="text-sm px-3 py-1.5 rounded border border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-200 disabled:opacity-40"
+              >
+                Previous
+              </button>
+              <span className="text-xs text-gray-500 dark:text-gray-400">
+                Page {historyPage} of {totalHistoryPages}
+              </span>
+              <button
+                type="button"
+                onClick={() => loadHistoryPage(historyPage + 1)}
+                disabled={historyPage >= totalHistoryPages || historyLoading}
+                className="text-sm px-3 py-1.5 rounded border border-gray-300 dark:border-gray-700 text-gray-700 dark:text-gray-200 disabled:opacity-40"
+              >
+                Next
+              </button>
+            </div>
+          )}
         </section>
       </main>
     </ProtectedRoute>

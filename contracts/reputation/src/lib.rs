@@ -250,7 +250,7 @@ impl ReputationContract {
             .publish((UPDATE_REPUTATION, symbol_short!("user")), (user, score_change, reason));
 
         #[cfg(test)]
-        Self::assert_invariants(&env);
+        Self::assert_invariants(&reputation);
     }
 
     /// Returns the user's current reputation score, accounting for pending decay.
@@ -360,7 +360,7 @@ impl ReputationContract {
         }
 
         #[cfg(test)]
-        Self::assert_invariants(&env);
+        Self::assert_invariants(&reputation);
     }
 
     /// Updates the global decay configuration.
@@ -384,6 +384,8 @@ impl ReputationContract {
         admin.require_auth();
         let stored_admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
         assert!(admin == stored_admin, "Only admin can set decay config");
+        assert!(decay_interval > 0, "Decay interval must be greater than zero");
+        assert!(decay_rate <= 0, "Decay rate must be non-positive");
 
         let config = DecayConfig {
             enabled,
@@ -526,7 +528,7 @@ impl ReputationContract {
 
     fn apply_decay_if_needed(env: &Env, reputation: &mut ReputationRecord, current_ledger: u32) {
         let config = Self::get_decay_config(env.clone());
-        if !config.enabled {
+        if !config.enabled || config.decay_interval == 0 {
             return;
         }
 
@@ -534,8 +536,8 @@ impl ReputationContract {
         if ledgers_since_update >= config.decay_interval {
             let decay_periods = ledgers_since_update / config.decay_interval;
             // decay_rate is negative (e.g., -1), so we negate it to get positive value for subtraction
-            let decay_amount = (-config.decay_rate) * (decay_periods as i128);
-            reputation.score = reputation.score.saturating_sub(decay_amount);
+            let decay_amount = config.decay_rate.saturating_neg().max(0).saturating_mul(decay_periods as i128);
+            reputation.score = reputation.score.saturating_sub(decay_amount).max(0);
             reputation.last_updated = current_ledger;
         }
     }
@@ -544,22 +546,13 @@ impl ReputationContract {
     // Test-only invariants
     // -------------------------------------------------------------------------
 
+    
     #[cfg(test)]
-    fn assert_invariants(env: &Env) {
-        let mut index = 0u32;
-        loop {
-            let key = DataKey::Reputation(Address::from_contract_id(env, &index));
-            if let Some(record) = env.storage().persistent().get::<DataKey, ReputationRecord>(&key) {
-                assert!(
-                    record.score >= 0,
-                    "Invariant violated: ReputationRecord.score must be >= 0"
-                );
-            }
-            index += 1;
-            if index > 1000 {
-                break;
-            }
-        }
+    fn assert_invariants(record: &ReputationRecord) {
+        assert!(
+            record.score >= 0,
+            "Invariant violated: ReputationRecord.score must be >= 0"
+        );
     }
 }
 
@@ -689,6 +682,6 @@ mod tests {
             .persistent()
             .set(&DataKey::Reputation(user.clone()), &bad_record);
 
-        ReputationContract::assert_invariants(&env);
+        ReputationContract::assert_invariants(&bad_record);
     }
 }
