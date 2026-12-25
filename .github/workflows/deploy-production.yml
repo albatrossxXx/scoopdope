@@ -124,6 +124,35 @@ jobs:
           role-session-name: GitHubActions-Scoopdope-Production
           aws-region: ${{ secrets.AWS_REGION }}
 
+      - name: Verify KYC bucket encryption (AES-256)
+        run: |
+          BUCKET="${{ secrets.KYC_S3_BUCKET }}"
+          if [ -z "$BUCKET" ]; then
+            echo "❌ KYC_S3_BUCKET secret is not configured"
+            exit 1
+          fi
+          ENCRYPTION=$(aws s3api get-bucket-encryption --bucket "$BUCKET" --query 'ServerSideEncryptionConfiguration.Rules[0].ApplyServerSideEncryptionByDefault.SSEAlgorithm' --output text)
+          echo "KYC bucket encryption algorithm: $ENCRYPTION"
+          if [ "$ENCRYPTION" != "AES256" ] && [ "$ENCRYPTION" != "aws:kms" ]; then
+            echo "❌ KYC bucket $BUCKET is not configured with AES-256 server-side encryption"
+            exit 1
+          fi
+          echo "✅ KYC bucket encryption verified"
+
+      - name: Verify KYC bucket blocks public access
+        run: |
+          BUCKET="${{ secrets.KYC_S3_BUCKET }}"
+          BLOCK=$(aws s3api get-public-access-block --bucket "$BUCKET" --query 'PublicAccessBlockConfiguration' --output json)
+          echo "Public access block: $BLOCK"
+          for FLAG in BlockPublicAcls IgnorePublicAcls BlockPublicPolicy RestrictPublicBuckets; do
+            VALUE=$(echo "$BLOCK" | jq -r ".$FLAG")
+            if [ "$VALUE" != "true" ]; then
+              echo "❌ KYC bucket $BUCKET does not block public access ($FLAG=$VALUE)"
+              exit 1
+            fi
+          done
+          echo "✅ KYC bucket public access is blocked"
+
       - name: Run database migrations
         run: |
           docker run --rm \
@@ -246,6 +275,4 @@ jobs:
               issue_number: ${{ github.event.release.id }},
               body: `🔄 **Deployment Rollback**\n\nProduction deployment failed and has been rolled back.\n\n- Failed release: \`${{ github.event.release.tag_name }}\`\n- Rolled back to: \`${{ steps.previous-tag.outputs.tag }}\``
             }).catch(() => {
-              // Release comments use a different API; log and continue
-              console.log('Rollback completed. Release: ${{ github.event.release.tag_name }}, Previous: ${{ steps.previous-tag.outputs.tag }}');
-            });
+              // Release comments 

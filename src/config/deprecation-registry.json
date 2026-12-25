@@ -1,0 +1,28 @@
+{
+  "routes": {
+    "GET /api/v0/courses": {
+      "sunsetDate": "2025-03-01",
+      "replacementRoute": "/api/v2/courses"
+    },
+    "GET /api/v0/courses/:id": {
+      "sunsetDate": "2025-03-01",
+      "replacementRoute": "/api/v2/courses/:id"
+    },
+    "POST /api/v0/courses": {
+      "sunsetDate": "2025-03-01",
+      "replacementRoute": "/api/v2/courses"
+    },
+    "GET /api/v0/users": {
+      "sunsetDate": "2025-03-01",
+      "replacementRoute": "/api/v2/users"
+    },
+    "GET /api/v0/users/:id": {
+      "sunsetDate": "2025-03-01",
+      "replacementRoute": "/api/v2/users/:id"
+    },
+    "GET /api/v0/subscriptions": {
+      "sunsetDate": "2025-03-01",
+      "replacementRoute": "/api/v2/subscriptions"
+    }
+  }
+}
